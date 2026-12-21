@@ -1,0 +1,352 @@
+"""Number Game web app (FastAPI, server-rendered)."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import BackgroundTasks, Depends, FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from sqlmodel import Session, select
+
+from . import jobs
+from .agent.client import AgentUnavailable
+from .config import DEFAULT_WEIGHTS, DISCLAIMER, HELPLINE_TEXT, HELPLINE_URL, ROOT, settings
+from .db import Analysis, Game, engine, get_session, get_weights, init_db, latest_analysis, set_weights, utcnow
+from .picks import PickClosed, get_pick, lock_pick, record_summary, upsert_pick
+from .sports.base import SPORTS, SPORTS_BY_KEY
+from .sports.nfl_teams import full_name
+
+log = logging.getLogger(__name__)
+ET = ZoneInfo("America/New_York")
+AGE_COOKIE = "ng_age_ok"
+
+# Agent runs in progress: key -> {"started": datetime, "error": str|None}
+RUNNING: dict[str, dict[str, Any]] = {}
+_running_lock = threading.Lock()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logging.basicConfig(level=logging.INFO)
+    init_db()
+    with Session(engine) as s:
+        if not s.exec(select(Game).limit(1)).first():
+            try:
+                jobs.sync_schedule(s)
+            except Exception:
+                log.exception("initial schedule sync failed")
+    sched = jobs.start_scheduler() if settings.scheduler else None
+    yield
+    if sched:
+        sched.shutdown(wait=False)
+
+
+app = FastAPI(title="Number Game", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=ROOT / "app" / "static"), name="static")
+templates = Jinja2Templates(directory=ROOT / "app" / "templates")
+
+
+# ---------------------------------------------------------------------------
+# Template helpers
+# ---------------------------------------------------------------------------
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def fmt_et(dt: Optional[datetime], fmt: str = "%a %b %-d, %-I:%M %p ET") -> str:
+    if not dt:
+        return ""
+    if isinstance(dt, str):
+        dt = datetime.fromisoformat(dt)
+    return _aware(dt).astimezone(ET).strftime(fmt)
+
+
+def fmt_odds(v: Optional[float]) -> str:
+    if v is None:
+        return "–"
+    v = int(v)
+    return f"+{v}" if v > 0 else str(v)
+
+
+def fmt_spread(v: Optional[float]) -> str:
+    if v is None:
+        return "–"
+    return "PK" if v == 0 else f"{v:+g}"
+
+
+def fmt_pct(v: Optional[float], digits: int = 0) -> str:
+    return "–" if v is None else f"{v * 100:.{digits}f}%"
+
+
+templates.env.filters.update(et=fmt_et, odds=fmt_odds, spread=fmt_spread, pct=fmt_pct, team=full_name)
+templates.env.globals.update(
+    DISCLAIMER=DISCLAIMER,
+    HELPLINE_TEXT=HELPLINE_TEXT,
+    HELPLINE_URL=HELPLINE_URL,
+    SPORTS=SPORTS,
+    settings_public={"model": settings.model, "has_claude": settings.has_claude, "has_odds": settings.has_odds},
+)
+
+
+def render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
+    return templates.TemplateResponse(request, name, ctx)
+
+
+# ---------------------------------------------------------------------------
+# 21+ gate
+# ---------------------------------------------------------------------------
+
+OPEN_PATHS = ("/age", "/static", "/healthz")
+
+
+@app.middleware("http")
+async def age_gate(request: Request, call_next):
+    if not request.url.path.startswith(OPEN_PATHS) and request.cookies.get(AGE_COOKIE) != "1":
+        return RedirectResponse(f"/age?next={request.url.path}", status_code=303)
+    return await call_next(request)
+
+
+@app.get("/age", response_class=HTMLResponse)
+def age_page(request: Request, next: str = "/"):
+    return render(request, "age.html", next=next if next.startswith("/") else "/", denied=False)
+
+
+@app.post("/age")
+def age_submit(request: Request, answer: str = Form(...), next: str = Form("/")):
+    if answer != "yes":
+        return render(request, "age.html", next="/", denied=True)
+    resp = RedirectResponse(next if next.startswith("/") and not next.startswith("//") else "/", status_code=303)
+    resp.set_cookie(AGE_COOKIE, "1", max_age=60 * 60 * 24 * 30, httponly=True, samesite="lax")
+    return resp
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Background agent runs
+# ---------------------------------------------------------------------------
+
+
+def _start(key: str, background: BackgroundTasks, fn, *args) -> None:
+    with _running_lock:
+        if key in RUNNING and not RUNNING[key].get("done"):
+            return
+        RUNNING[key] = {"started": utcnow(), "error": None, "done": False}
+
+    def task():
+        try:
+            with Session(engine) as s:
+                fn(s, *args)
+        except AgentUnavailable as exc:
+            RUNNING[key]["error"] = str(exc)
+        except Exception as exc:
+            log.exception("agent run %s failed", key)
+            RUNNING[key]["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            RUNNING[key]["done"] = True
+
+    background.add_task(task)
+
+
+def _status(key: str) -> Optional[dict[str, Any]]:
+    return RUNNING.get(key)
+
+
+# ---------------------------------------------------------------------------
+# Today
+# ---------------------------------------------------------------------------
+
+
+def _pick_for(session: Session, game: Game) -> Any:
+    """Locked pick if there is one; otherwise a fresh draft (only before kickoff)."""
+    pick = get_pick(session, game.id)
+    if pick and pick.locked:
+        return pick
+    if _aware(game.kickoff) > utcnow():
+        try:
+            return upsert_pick(session, game)
+        except Exception:
+            log.exception("could not build pick for %s", game.id)
+            return None
+    return pick  # unlocked draft from before kickoff, shown as "not locked"
+
+
+@app.get("/", response_class=HTMLResponse)
+def today(request: Request, sport: str = "nfl", session: Session = Depends(get_session)):
+    sp = SPORTS_BY_KEY.get(sport) or SPORTS_BY_KEY["nfl"]
+    sections: list[tuple[str, list]] = []
+    if sp.enabled:
+        now = utcnow()
+        today_et = now.astimezone(ET).date()
+        games = session.exec(
+            select(Game)
+            .where(Game.sport == sp.key, Game.kickoff >= now - timedelta(days=4), Game.kickoff <= now + timedelta(days=8))
+            .order_by(Game.kickoff)
+        ).all()
+        groups: dict[str, list] = {"Today": [], "Coming up": [], "Recent results": []}
+        for g in games:
+            local = _aware(g.kickoff).astimezone(ET).date()
+            item = {"game": g, "pick": _pick_for(session, g), "started": _aware(g.kickoff) <= now}
+            if local == today_et:
+                groups["Today"].append(item)
+            elif local > today_et:
+                groups["Coming up"].append(item)
+            else:
+                groups["Recent results"].append(item)
+        groups["Recent results"].reverse()
+        sections = [(k, v) for k, v in groups.items() if v]
+    return render(request, "today.html", sport=sp, sections=sections, now=utcnow())
+
+
+# ---------------------------------------------------------------------------
+# Game page
+# ---------------------------------------------------------------------------
+
+
+@app.get("/game/{game_id}", response_class=HTMLResponse)
+def game_page(request: Request, game_id: str, session: Session = Depends(get_session)):
+    game = session.get(Game, game_id)
+    if not game:
+        raise HTTPException(404, "Game not found")
+    pick = _pick_for(session, game)
+    patterns = latest_analysis(session, "patterns", game.id)
+    money = latest_analysis(session, "money", game.id)
+    started = _aware(game.kickoff) <= utcnow()
+    return render(
+        request,
+        "game.html",
+        game=game,
+        pick=pick,
+        detail=pick.detail if pick else None,
+        patterns=patterns.payload if patterns else None,
+        patterns_at=patterns.created_at if patterns else None,
+        money=money.payload if money else None,
+        money_at=money.created_at if money else None,
+        started=started,
+        run_patterns=_status(f"patterns:{game.id}"),
+        run_money=_status(f"money:{game.id}"),
+    )
+
+
+@app.post("/game/{game_id}/patterns")
+def game_patterns(game_id: str, background: BackgroundTasks, session: Session = Depends(get_session)):
+    game = session.get(Game, game_id) or _404()
+    _start(f"patterns:{game.id}", background, lambda s: jobs.run_patterns(s, s.get(Game, game_id)))
+    return RedirectResponse(f"/game/{game_id}#patterns", status_code=303)
+
+
+@app.post("/game/{game_id}/money")
+def game_money(game_id: str, background: BackgroundTasks, session: Session = Depends(get_session)):
+    game = session.get(Game, game_id) or _404()
+
+    def work(s: Session):
+        g = s.get(Game, game_id)
+        jobs.run_money(s, g)
+        if _aware(g.kickoff) > utcnow():
+            upsert_pick(s, g)  # refresh the draft pick with the new money signals
+
+    _start(f"money:{game.id}", background, work)
+    return RedirectResponse(f"/game/{game_id}#money", status_code=303)
+
+
+@app.post("/game/{game_id}/lock")
+def game_lock(game_id: str, session: Session = Depends(get_session)):
+    game = session.get(Game, game_id) or _404()
+    try:
+        lock_pick(session, game)
+    except PickClosed:
+        pass
+    return RedirectResponse(f"/game/{game_id}", status_code=303)
+
+
+def _404():
+    raise HTTPException(404, "Game not found")
+
+
+# ---------------------------------------------------------------------------
+# Number explorer
+# ---------------------------------------------------------------------------
+
+
+def _explore_key(q: str, sport: str) -> str:
+    return f"{q.strip().lower()}|{sport}"
+
+
+@app.get("/explore", response_class=HTMLResponse)
+def explore(request: Request, q: str = "", sport: str = "nfl", session: Session = Depends(get_session)):
+    result = None
+    created = None
+    if q.strip():
+        row = latest_analysis(session, "explorer", _explore_key(q, sport))
+        if row and _aware(row.created_at) > utcnow() - timedelta(hours=24):
+            result, created = row.payload, row.created_at
+    status = _status(f"explore:{_explore_key(q, sport)}") if q.strip() else None
+    return render(request, "explore.html", q=q, sport=sport, result=result, created=created, run=status)
+
+
+@app.post("/explore")
+def explore_run(background: BackgroundTasks, q: str = Form(...), sport: str = Form("nfl")):
+    q = q.strip()[:80]
+    if not q:
+        return RedirectResponse("/explore", status_code=303)
+    sp = SPORTS_BY_KEY.get(sport) or SPORTS_BY_KEY["nfl"]
+    key = _explore_key(q, sp.key)
+
+    def work(s: Session):
+        from .agent.research import find_patterns
+
+        payload = find_patterns(q, sport=sp.name, max_claims=8)
+        jobs.store_analysis(s, "explorer", key, payload)
+
+    _start(f"explore:{key}", background, work)
+    from urllib.parse import urlencode
+
+    return RedirectResponse(f"/explore?{urlencode({'q': q, 'sport': sp.key})}", status_code=303)
+
+
+# ---------------------------------------------------------------------------
+# Record and settings
+# ---------------------------------------------------------------------------
+
+
+@app.get("/record", response_class=HTMLResponse)
+def record(request: Request, session: Session = Depends(get_session)):
+    from .db import Pick
+
+    live = record_summary(session, backtest=False)
+    back = record_summary(session, backtest=True)
+    rows = session.exec(select(Pick).where(Pick.locked_at.is_not(None)).order_by(Pick.kickoff.desc()).limit(60)).all()
+    games = {g.id: g for g in session.exec(select(Game).where(Game.id.in_([p.game_id for p in rows]))).all()}
+    return render(request, "record.html", live=live, back=back, rows=rows, games=games)
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request, session: Session = Depends(get_session), saved: int = 0):
+    return render(request, "settings.html", weights=get_weights(session), defaults=DEFAULT_WEIGHTS, error=None, saved=saved)
+
+
+@app.post("/settings", response_class=HTMLResponse)
+def settings_save(
+    request: Request,
+    numerology: int = Form(...),
+    money: int = Form(...),
+    strength: int = Form(...),
+    session: Session = Depends(get_session),
+):
+    w = {"numerology": numerology, "money": money, "strength": strength}
+    if any(v < 0 or v > 100 for v in w.values()) or sum(w.values()) != 100:
+        return render(request, "settings.html", weights=w, defaults=DEFAULT_WEIGHTS, error="Weights must each be 0-100 and add up to 100.", saved=0)
+    set_weights(session, w)
+    return RedirectResponse("/settings?saved=1", status_code=303)

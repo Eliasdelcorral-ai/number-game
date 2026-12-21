@@ -1,0 +1,255 @@
+"""Building, locking and grading picks."""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import asdict
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Optional
+
+from sqlmodel import Session, select
+
+from .agent.research import money_inputs
+from .config import DISCLAIMER, settings
+from .db import Analysis, Game, Pick, get_weights, latest_analysis, utcnow
+from .numerology import RULES_VERSION, date_number, record_number, reduce_number, score_team
+from .scoring import PickResult, TeamInputs, score_game
+from .sources import odds_api
+from .sports import nfl
+from .sports.nfl_teams import full_name
+
+log = logging.getLogger(__name__)
+
+
+class PickClosed(RuntimeError):
+    """Raised when someone tries to create or change a pick after kickoff."""
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def money_payload_as_of(session: Session, game: Game, as_of: Optional[datetime]) -> Optional[dict]:
+    q = select(Analysis).where(Analysis.kind == "money", Analysis.key == game.id)
+    if as_of is not None:
+        q = q.where(Analysis.created_at <= as_of)
+    row = session.exec(q.order_by(Analysis.created_at.desc())).first()
+    return row.payload if row else None
+
+
+def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = None, use_money: bool = True) -> dict[str, Any]:
+    """Everything the game page and the pick need, using only information from before `as_of`."""
+    weights = get_weights(session)
+    gdate = date.fromisoformat(game.local_date)
+    dn = date_number(gdate)
+
+    ctxs = {side: nfl.team_context(game, side) for side in ("away", "home")}
+    num = {side: score_team(ctxs[side].numbers(), gdate) for side in ctxs}
+    lines = odds_api.line_view(session, game, as_of)
+    money_payload = money_payload_as_of(session, game, as_of) if use_money else None
+    money = money_inputs(money_payload, game.away, game.home)
+
+    inputs = {}
+    for side, ctx in ctxs.items():
+        t = ctx.team
+        split = money["split"]
+        inputs[side] = TeamInputs(
+            team=t,
+            numerology_raw=num[side].raw,
+            numerology_lines=num[side].lines,
+            win_prob=lines["prob"][t] if lines.get("available") else None,
+            form=ctx.last5,
+            injury_load=nfl.injury_load(ctx),
+            injury_notes=[f"{i.name} ({i.position}) {i.status}" for i in ctx.injuries if i.key_player or i.status == "Out"][:6],
+            money_pct=split[t][0] if split else None,
+            ticket_pct=split[t][1] if split else None,
+            line_move=lines["move"][t] if lines.get("available") and lines["snapshots"] > 1 else None,
+            bets=money["bets"][t],
+        )
+    result = score_game(inputs["away"], inputs["home"], weights, lines.get("favorite"))
+
+    matchup = {}
+    for side, ctx in ctxs.items():
+        matchup[ctx.team] = {
+            "name": full_name(ctx.team),
+            "side": side,
+            "record": ctx.record,
+            "record_number": record_number(ctx.wins, ctx.losses, ctx.ties).explain()
+            if (ctx.wins or ctx.losses or ctx.ties)
+            else "no games yet",
+            "streak": ctx.streak_text,
+            "last5": ctx.last5,
+            "key_players": [
+                {**asdict(p), "reduction": reduce_number(p.jersey).explain() if p.jersey is not None else ""}
+                for p in ctx.key_players
+            ],
+            "injuries": [asdict(i) for i in ctx.injuries],
+        }
+
+    return {
+        "game_id": game.id,
+        "weights": weights,
+        "rules_version": RULES_VERSION,
+        "as_of": (as_of or utcnow()).isoformat(),
+        "date_number": {"date": game.local_date, "value": dn.value, "explain": dn.explain(), "meaning": dn.meaning},
+        "matchup": matchup,
+        "lines": _lines_summary(lines),
+        "money": {
+            "payload_found": money_payload is not None,
+            "split": money["split"],
+            "bets": money["bets"],
+            "used": use_money,
+        },
+        "result": {
+            "winner": result.winner,
+            "loser": result.loser,
+            "scores": result.scores,
+            "low_confidence": result.low_confidence,
+            "tiebreak": result.tiebreak,
+            "gap": result.gap,
+            "reasons": result.reasons,
+            "part_notes": result.part_notes,
+        },
+        "favorite": lines.get("favorite"),
+        "sources": nfl.SOURCE_PAGES,
+        "disclaimer": DISCLAIMER,
+    }
+
+
+def _lines_summary(lines: dict[str, Any]) -> dict[str, Any]:
+    if not lines.get("available"):
+        return {"available": False}
+    o, c = lines["opening"], lines["current"]
+    return {
+        "available": True,
+        "source": lines["source_label"],
+        "snapshots": lines["snapshots"],
+        "opening": {"away_ml": o.away_ml, "home_ml": o.home_ml, "home_spread": o.home_spread, "taken_at": _iso(o.taken_at)},
+        "current": {"away_ml": c.away_ml, "home_ml": c.home_ml, "home_spread": c.home_spread, "total": c.total, "taken_at": _iso(c.taken_at)},
+        "prob": lines["prob"],
+        "move": lines["move"],
+        "favorite": lines["favorite"],
+    }
+
+
+def _iso(dt: Optional[datetime]) -> Optional[str]:
+    return dt.isoformat() if dt else None
+
+
+def get_pick(session: Session, game_id: str) -> Optional[Pick]:
+    return session.exec(select(Pick).where(Pick.game_id == game_id)).first()
+
+
+def upsert_pick(
+    session: Session, game: Game, *, now: Optional[datetime] = None, backtest: bool = False
+) -> Pick:
+    """Create or refresh the (unlocked) pick for a game. Locked picks never change."""
+    now = _aware(now or utcnow())
+    kickoff = _aware(game.kickoff)
+    pick = get_pick(session, game.id)
+    if pick and pick.locked:
+        return pick
+    if backtest:
+        as_of = kickoff - timedelta(minutes=settings.lock_minutes_before)
+    else:
+        if now >= kickoff:
+            raise PickClosed(f"{game.id} has started; picks are closed")
+        as_of = now
+    analysis = analyze_game(session, game, as_of=as_of if backtest else None, use_money=not backtest)
+    if backtest:
+        analysis["money"]["note"] = (
+            "Backtest: money splits and bet reports are not used, because pages read today could include "
+            "information from after kickoff."
+        )
+    r = analysis["result"]
+    pick = pick or Pick(game_id=game.id, sport=game.sport, kickoff=kickoff, winner="", loser="", winner_score=0, loser_score=0)
+    pick.backtest = backtest
+    pick.kickoff = kickoff
+    pick.winner, pick.loser = r["winner"], r["loser"]
+    pick.winner_score = r["scores"][r["winner"]]["total"]
+    pick.loser_score = r["scores"][r["loser"]]["total"]
+    pick.low_confidence, pick.tiebreak = r["low_confidence"], r["tiebreak"]
+    pick.favorite = analysis["favorite"]
+    pick.rules_version = RULES_VERSION
+    pick.detail_json = json.dumps(analysis, default=str)
+    pick.updated_at = now
+    session.add(pick)
+    session.commit()
+    session.refresh(pick)
+    return pick
+
+
+def lock_pick(session: Session, game: Game, *, now: Optional[datetime] = None, backtest: bool = False) -> Pick:
+    now = _aware(now or utcnow())
+    pick = upsert_pick(session, game, now=now, backtest=backtest)
+    if not pick.locked:
+        pick.locked_at = (_aware(game.kickoff) - timedelta(minutes=settings.lock_minutes_before)) if backtest else now
+        session.add(pick)
+        session.commit()
+        session.refresh(pick)
+    return pick
+
+
+def due_for_lock(session: Session, now: Optional[datetime] = None) -> list[Game]:
+    now = _aware(now or utcnow())
+    window_end = now + timedelta(minutes=settings.lock_minutes_before)
+    games = session.exec(select(Game).where(Game.kickoff > now, Game.kickoff <= window_end)).all()
+    return [g for g in games if not ((p := get_pick(session, g.id)) and p.locked)]
+
+
+def grade_picks(session: Session) -> int:
+    n = 0
+    for pick in session.exec(select(Pick).where(Pick.locked_at.is_not(None), Pick.result.is_(None))).all():
+        game = session.get(Game, pick.game_id)
+        if not game or not game.is_final:
+            continue
+        scores = {game.home: game.home_score, game.away: game.away_score}
+        pick.result = _grade(scores, pick.winner, pick.loser)
+        if pick.favorite:
+            other = game.home if pick.favorite == game.away else game.away
+            pick.favorite_result = _grade(scores, pick.favorite, other)
+        pick.graded_at = utcnow()
+        session.add(pick)
+        n += 1
+    session.commit()
+    return n
+
+
+def _grade(scores: dict[str, int], team: str, other: str) -> str:
+    if scores[team] > scores[other]:
+        return "W"
+    if scores[team] < scores[other]:
+        return "L"
+    return "P"
+
+
+def record_summary(session: Session, *, backtest: bool = False) -> dict[str, Any]:
+    picks = session.exec(select(Pick).where(Pick.backtest == backtest, Pick.result.is_not(None))).all()
+
+    def tally(rows: list[Pick], attr: str = "result") -> dict[str, Any]:
+        w = sum(1 for p in rows if getattr(p, attr) == "W")
+        l = sum(1 for p in rows if getattr(p, attr) == "L")
+        pu = sum(1 for p in rows if getattr(p, attr) == "P")
+        return {"w": w, "l": l, "p": pu, "rate": (w / (w + l)) if (w + l) else None}
+
+    by_sport: dict[str, Any] = {}
+    for sport in sorted({p.sport for p in picks}):
+        rows = [p for p in picks if p.sport == sport]
+        with_fav = [p for p in rows if p.favorite_result]
+        by_sport[sport] = {
+            "picks": tally(rows),
+            "normal": tally([p for p in rows if not p.low_confidence]),
+            "low": tally([p for p in rows if p.low_confidence]),
+            "favorite": tally(with_fav, "favorite_result"),
+        }
+    return {
+        "overall": tally(list(picks)),
+        "favorite": tally([p for p in picks if p.favorite_result], "favorite_result"),
+        "by_sport": by_sport,
+        "count": len(picks),
+    }
+
+
+def latest_patterns(session: Session, game_id: str) -> Optional[Analysis]:
+    return latest_analysis(session, "patterns", game_id)

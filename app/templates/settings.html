@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% set nav = 'settings' %}
+{% block title %}Settings · Number Game{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Pick Score weights</h1>
+  <p class="muted">Each team's score is out of 100. Weights must add up to 100. Changes apply to picks that are not locked yet. Locked picks keep the weights they were made with.</p>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  {% if saved %}<p class="ok">Saved.</p>{% endif %}
+  <form method="post" action="/settings" class="weights">
+    {% for k, label in [('numerology', 'Numerology'), ('money', 'Money'), ('strength', 'Team strength')] %}
+      <label>{{ label }} <span class="muted">(default {{ defaults[k] }})</span>
+        <input type="number" name="{{ k }}" value="{{ weights[k] }}" min="0" max="100" required inputmode="numeric"></label>
+    {% endfor %}
+    <button class="btn primary">Save</button>
+  </form>
+</section>
+<section class="card">
+  <h2>How picks work</h2>
+  <ul class="small">
+    <li><strong>Numerology:</strong> digits are added until one remains, keeping master numbers 11, 22 and 33. The date number, key players' jersey numbers, the record and the streak are compared using a fixed point table. Rules are fixed before each game and never adjusted to fit a result.</li>
+    <li><strong>Money:</strong> money share vs ticket share, line movement and reported single wagers (whale bet: $5M+, big bet: $1M–$5M). Only signals with a verified source count.</li>
+    <li><strong>Team strength:</strong> market win probability with the vig removed, last-5 form and the official injury report.</li>
+    <li>Every game gets a pick. If the scores are less than 5 points apart, the pick is labelled low confidence. If they tie, the betting favorite gets the pick.</li>
+  </ul>
+  <p class="small muted">Model: {{ settings_public.model }} · Claude key {{ 'set' if settings_public.has_claude else 'missing' }} · Odds key {{ 'set' if settings_public.has_odds else 'missing' }}</p>
+</section>
+{% endblock %}

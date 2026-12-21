@@ -1,0 +1,8 @@
+{# expects an item `s` or `b` or `c` with source_url, status, note; normalised to `src` #}
+{% set src = c if c is defined else (b if b is defined else s) %}
+{% if src.status == 'verified' %}
+  <a class="src ok" href="{{ src.source_url }}" target="_blank" rel="noopener nofollow" title="{{ src.note }}">✓ source</a>
+{% else %}
+  <span class="chip unverified" title="{{ src.note }}">Unverified</span>
+  {% if src.source_url %}<a class="src" href="{{ src.source_url }}" target="_blank" rel="noopener nofollow">claimed source</a>{% endif %}
+{% endif %}

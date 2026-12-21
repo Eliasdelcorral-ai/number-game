@@ -1,0 +1,74 @@
+"""Server-side settings. API keys are read from the environment only and never rendered."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_dotenv() -> None:
+    """Minimal .env loader so the app works without python-dotenv."""
+    env_file = ROOT / ".env"
+    if not env_file.exists():
+        return
+    for line in env_file.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.split(" #", 1)[0].strip().strip('"').strip("'")
+        os.environ.setdefault(key.strip(), value)
+
+
+_load_dotenv()
+
+
+def _flag(name: str, default: str = "1") -> bool:
+    return os.environ.get(name, default).strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Settings:
+    anthropic_api_key: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_API_KEY", ""), repr=False)
+    odds_api_key: str = field(default_factory=lambda: os.environ.get("ODDS_API_KEY", ""), repr=False)
+    model: str = field(default_factory=lambda: os.environ.get("NG_MODEL", "claude-sonnet-5-6"))
+    database_url: str = field(
+        default_factory=lambda: os.environ.get("NG_DATABASE_URL", f"sqlite:///{ROOT / 'data' / 'number_game.db'}")
+    )
+    data_dir: Path = ROOT / "data"
+    scheduler: bool = field(default_factory=lambda: _flag("NG_SCHEDULER", "1"))
+    auto_money_agent: bool = field(default_factory=lambda: _flag("NG_AUTO_MONEY_AGENT", "1"))
+    odds_refresh_hours: float = field(default_factory=lambda: float(os.environ.get("NG_ODDS_REFRESH_HOURS", "6")))
+    # How long agent results stay fresh before a refresh is needed.
+    analysis_ttl_hours: float = 12.0
+    # Picks lock this many minutes before kickoff.
+    lock_minutes_before: int = 15
+
+    @property
+    def has_claude(self) -> bool:
+        return bool(self.anthropic_api_key)
+
+    @property
+    def has_odds(self) -> bool:
+        return bool(self.odds_api_key)
+
+
+settings = Settings()
+settings.data_dir.mkdir(parents=True, exist_ok=True)
+
+DISCLAIMER = "For entertainment. Numerology does not predict outcomes."
+HELPLINE_TEXT = "Gambling problem? Call 1-800-GAMBLER"
+HELPLINE_URL = "https://www.ncpgambling.org/help-treatment/"
+
+# Default Pick Score weights (editable in Settings, stored in the database).
+DEFAULT_WEIGHTS = {"numerology": 40, "money": 30, "strength": 30}
+
+# Bet-size thresholds for reported single wagers.
+WHALE_BET_USD = 5_000_000
+BIG_BET_USD = 1_000_000
+
+# Gap (in Pick Score points) under which a pick is labelled low confidence.
+LOW_CONFIDENCE_GAP = 5.0

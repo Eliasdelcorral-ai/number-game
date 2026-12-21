@@ -1,0 +1,164 @@
+{% extends "base.html" %}
+{% set nav = 'today' %}
+{% set auto_refresh = 10 if ((run_patterns and not run_patterns.done) or (run_money and not run_money.done)) else none %}
+{% block title %}{{ game.away }} @ {{ game.home }} · Number Game{% endblock %}
+{% block content %}
+<a class="back" href="/?sport={{ game.sport }}">← Today</a>
+<section class="card hero">
+  <h1>{{ game.away|team }} <span class="at">at</span> {{ game.home|team }}</h1>
+  <p class="muted">
+    {% if game.is_final %}Final: {{ game.away }} {{ game.away_score }}, {{ game.home }} {{ game.home_score }} · {% endif %}
+    {{ game.kickoff|et }} · Week {{ game.week }}{% if game.stadium %} · {{ game.stadium }}{% endif %}
+  </p>
+</section>
+
+{% if detail %}
+{% set r = detail.result %}
+<section class="card" id="pick">
+  <h2>The pick</h2>
+  {% include "_pick_badge.html" %}
+  <table class="scores">
+    <thead><tr><th></th><th>{{ game.away }}</th><th>{{ game.home }}</th><th class="muted">max</th></tr></thead>
+    <tbody>
+      {% for part in ['numerology', 'money', 'strength'] %}
+      <tr><td>{{ part|capitalize }}</td>
+        <td class="{{ 'lead' if r.scores[game.away][part] > r.scores[game.home][part] }}">{{ r.scores[game.away][part] }}</td>
+        <td class="{{ 'lead' if r.scores[game.home][part] > r.scores[game.away][part] }}">{{ r.scores[game.home][part] }}</td>
+        <td class="muted">{{ detail.weights[part] }}</td></tr>
+      {% endfor %}
+      <tr class="total"><td>Total</td><td>{{ r.scores[game.away].total }}</td><td>{{ r.scores[game.home].total }}</td><td class="muted">100</td></tr>
+    </tbody>
+  </table>
+  <h3>Why</h3>
+  <ul class="reasons">{% for x in r.reasons %}<li>{{ x }}</li>{% endfor %}</ul>
+  <details>
+    <summary>Score details</summary>
+    {% for team in [game.away, game.home] %}
+      <h4>{{ team|team }}</h4>
+      {% for part in ['numerology', 'money', 'strength'] %}
+        <p class="sub">{{ part|capitalize }}</p>
+        <ul class="small">{% for n in r.part_notes[team][part] %}<li>{{ n }}</li>{% endfor %}</ul>
+      {% endfor %}
+    {% endfor %}
+    <p class="small muted">Rules v{{ detail.rules_version }} · weights {{ detail.weights.numerology }}/{{ detail.weights.money }}/{{ detail.weights.strength }} · inputs as of {{ detail.as_of|et }}</p>
+    {% if detail.money.note %}<p class="small muted">{{ detail.money.note }}</p>{% endif %}
+  </details>
+  <p class="meta">
+    {% if pick.locked %}Locked {{ pick.locked_at|et }}{% if pick.backtest %} (backtest, kept out of the live record){% endif %}.
+    {% elif not started %}Draft. It locks automatically 15 minutes before kickoff.
+    {% else %}This pick was never locked, so it is not graded.{% endif %}
+  </p>
+  {% if not pick.locked and not started %}
+  <form method="post" action="/game/{{ game.id }}/lock"><button class="btn">Lock this pick now</button></form>
+  {% endif %}
+  <p class="disclaimer">{{ DISCLAIMER }}</p>
+</section>
+
+<section class="card" id="numbers">
+  <h2>Matchup numbers</h2>
+  <p><strong>Date number {{ detail.date_number.value }}</strong> <span class="muted">({{ detail.date_number.explain }}): {{ detail.date_number.meaning }}</span></p>
+  {% for team in [game.away, game.home] %}
+    {% set m = detail.matchup[team] %}
+    <h3>{{ m.name }}</h3>
+    <ul class="numbers">
+      <li>Record {{ m.record }} <span class="muted">({{ m.record_number }})</span> · streak {{ m.streak }} · last 5: {{ m.last5|join('-') or '–' }}</li>
+      {% for p in m.key_players %}
+        <li>{{ p.name }} ({{ p.position }}) No. {{ p.jersey if p.jersey is not none else '?' }} <span class="muted">{{ p.reduction }} · {{ p.note }}</span></li>
+      {% endfor %}
+    </ul>
+  {% endfor %}
+  <p class="small muted">Data: <a href="{{ detail.sources.schedule }}" target="_blank" rel="noopener">nflverse schedules</a>,
+    <a href="{{ detail.sources.roster }}" target="_blank" rel="noopener">rosters</a>,
+    <a href="{{ detail.sources.weekly }}" target="_blank" rel="noopener">player stats</a>,
+    <a href="{{ detail.sources.injuries }}" target="_blank" rel="noopener">injury reports</a>.</p>
+</section>
+{% endif %}
+
+<section class="card" id="patterns">
+  <h2>Patterns</h2>
+  {% if run_patterns and not run_patterns.done %}
+    <p class="running">Claude is researching patterns and checking sources… this page refreshes itself.</p>
+  {% elif run_patterns and run_patterns.error %}
+    <p class="error">{{ run_patterns.error }}</p>
+  {% endif %}
+  {% if patterns %}
+    {% include "_claims.html" %}
+    <p class="small muted">Researched {{ patterns_at|et }}{% if patterns.model %} · {{ patterns.model }}{% endif %}</p>
+  {% elif not (run_patterns and not run_patterns.done) %}
+    <p class="muted">No patterns yet for this game.</p>
+  {% endif %}
+  <form method="post" action="/game/{{ game.id }}/patterns">
+    <button class="btn" {{ 'disabled' if not settings_public.has_claude }}>{{ 'Refresh patterns' if patterns else 'Find patterns' }}</button>
+    {% if not settings_public.has_claude %}<span class="small muted">Needs ANTHROPIC_API_KEY on the server.</span>{% endif %}
+  </form>
+</section>
+
+<section class="card" id="money">
+  <h2>Money signals</h2>
+  {% if detail and detail.lines.available %}
+    {% set L = detail.lines %}
+    <table class="scores">
+      <thead><tr><th></th><th>{{ game.away }}</th><th>{{ game.home }}</th></tr></thead>
+      <tbody>
+        <tr><td>Moneyline now</td><td>{{ L.current.away_ml|odds }}</td><td>{{ L.current.home_ml|odds }}</td></tr>
+        <tr><td>Opening (first seen)</td><td>{{ L.opening.away_ml|odds }}</td><td>{{ L.opening.home_ml|odds }}</td></tr>
+        <tr><td>Win prob. (no vig)</td><td>{{ L.prob[game.away]|pct }}</td><td>{{ L.prob[game.home]|pct }}</td></tr>
+        <tr><td>Movement</td><td>{{ '%+.1f'|format(L.move[game.away]*100) }}</td><td>{{ '%+.1f'|format(L.move[game.home]*100) }}</td></tr>
+      </tbody>
+    </table>
+    <p class="small muted">Spread: {{ game.home }} {{ L.current.home_spread|spread }}{% if L.current.total %} · Total {{ L.current.total }}{% endif %}
+      · Favorite: {{ L.favorite or 'none' }} · {{ L.source }}, {{ L.snapshots }} snapshot{{ 's' if L.snapshots != 1 }}</p>
+  {% else %}
+    <p class="muted">No odds yet for this game.</p>
+  {% endif %}
+
+  {% if run_money and not run_money.done %}
+    <p class="running">Claude is searching for betting splits and big bets… this page refreshes itself.</p>
+  {% elif run_money and run_money.error %}
+    <p class="error">{{ run_money.error }}</p>
+  {% endif %}
+  {% if money %}
+    <h3>Ticket and money share</h3>
+    {% if money.splits %}
+      <ul class="claims">
+      {% for s in money.splits %}
+        <li class="{{ s.status }}">{{ s.team }} {{ s.market }}: {{ s.ticket_pct|round|int }}% of tickets, {{ s.money_pct|round|int }}% of money{% if s.as_of %} ({{ s.as_of }}){% endif %}
+          {% include "_source.html" %}</li>
+      {% endfor %}
+      </ul>
+    {% else %}<p class="muted">No public splits found.</p>{% endif %}
+    <h3>Whale and big bets</h3>
+    {% set real = money.bets|selectattr('label', 'in', ['whale bet', 'big bet'])|list %}
+    {% if real %}
+      <ul class="claims">
+      {% for b in real %}
+        <li class="{{ b.status }}"><span class="chip {{ 'whale' if b.label == 'whale bet' else 'big' }}">{{ b.label|capitalize }}</span>
+          ${{ '{:,.0f}'.format(b.amount_usd) }} on {{ b.team }}{% if b.wager %} ({{ b.wager }}){% endif %}{% if b.sportsbook %} at {{ b.sportsbook }}{% endif %}{% if b.reported_date %}, reported {{ b.reported_date }}{% endif %}
+          {% include "_source.html" with context %}</li>
+      {% endfor %}
+      </ul>
+    {% else %}<p>No whale or big bets reported.</p>{% endif %}
+    {% if money.error %}<p class="error small">{{ money.error }}</p>{% endif %}
+    <p class="small muted">Searched {{ money_at|et }}. Only verified signals count toward the pick.</p>
+  {% elif not (run_money and not run_money.done) %}
+    <p class="muted">Betting splits and big-bet reports have not been searched yet.</p>
+  {% endif %}
+  {% if not started %}
+  <form method="post" action="/game/{{ game.id }}/money">
+    <button class="btn" {{ 'disabled' if not settings_public.has_claude }}>{{ 'Refresh money signals' if money else 'Search money signals' }}</button>
+  </form>
+  {% endif %}
+</section>
+
+{% if detail %}
+<section class="card" id="injuries">
+  <h2>Injury report</h2>
+  {% for team in [game.away, game.home] %}
+    {% set inj = detail.matchup[team].injuries %}
+    <p><strong>{{ team }}</strong>:
+    {% if inj %}{% for i in inj %}{{ i.name }} ({{ i.position }}, {{ i.status }}{% if i.injury %}, {{ i.injury }}{% endif %}){{ ', ' if not loop.last }}{% endfor %}
+    {% else %}<span class="muted">nobody listed Out, Doubtful or Questionable</span>{% endif %}</p>
+  {% endfor %}
+</section>
+{% endif %}
+{% endblock %}

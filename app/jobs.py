@@ -1,0 +1,160 @@
+"""Background jobs: schedule sync, odds snapshots, pick locking, grading. Also callable by hand:
+
+    python -m app.jobs sync | odds | lock | grade
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from sqlmodel import Session, select
+
+from .agent.research import find_money, find_patterns
+from .config import settings
+from .db import Analysis, Game, engine, init_db, latest_analysis, utcnow
+from .numerology import date_number
+from .picks import PickClosed, due_for_lock, grade_picks, lock_pick
+from .sources import odds_api
+from .sports import nfl
+from .sports.nfl_teams import full_name
+
+log = logging.getLogger(__name__)
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def sync_schedule(session: Session) -> int:
+    n = nfl.sync_games(session, nfl.current_season())
+    now = utcnow()
+    for g in session.exec(select(Game).where(Game.kickoff > now, Game.kickoff < now + timedelta(days=14))):
+        nfl.record_schedule_snapshot(session, g)
+    return n
+
+
+def snapshot_odds(session: Session) -> Optional[dict]:
+    if not settings.has_odds:
+        log.info("no ODDS_API_KEY; skipping odds snapshot")
+        return None
+    return odds_api.snapshot_odds(session, "nfl")
+
+
+def store_analysis(session: Session, kind: str, key: str, payload: dict) -> Analysis:
+    row = Analysis(kind=kind, key=key, model=payload.get("model", ""), payload_json=json.dumps(payload, default=str))
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+def run_money(session: Session, game: Game) -> Analysis:
+    payload = find_money(
+        away=game.away,
+        home=game.home,
+        away_name=full_name(game.away),
+        home_name=full_name(game.home),
+        kickoff=_aware(game.kickoff),
+    )
+    return store_analysis(session, "money", game.id, payload)
+
+
+def game_context_text(game: Game) -> str:
+    dn = date_number(datetime.fromisoformat(game.local_date).date())
+    parts = [
+        f"Game: {full_name(game.away)} at {full_name(game.home)}, {game.local_date} (week {game.week}, {game.season} season)"
+        + (f", {game.stadium}" if game.stadium else ""),
+        f"Date number: {dn.value} ({dn.explain()})",
+    ]
+    for side in ("away", "home"):
+        ctx = nfl.team_context(game, side)
+        players = ", ".join(f"{p.name} ({p.position}, No. {p.jersey})" for p in ctx.key_players if p.jersey is not None)
+        parts.append(f"{full_name(ctx.team)}: record {ctx.record}, streak {ctx.streak_text}; key players: {players or 'n/a'}")
+    parts.append(
+        "Find patterns that tie these numbers (date number, jersey numbers, records, this matchup's history, "
+        "scores between these teams) to real, checkable facts."
+    )
+    return "\n".join(parts)
+
+
+def run_patterns(session: Session, game: Game, *, cutoff: Optional[datetime] = None) -> Analysis:
+    payload = find_patterns(
+        f"{full_name(game.away)} at {full_name(game.home)}, {game.local_date}",
+        sport="NFL",
+        context=game_context_text(game),
+        cutoff=cutoff or _aware(game.kickoff),
+        max_claims=6,
+    )
+    return store_analysis(session, "patterns", game.id, payload)
+
+
+def lock_due(session: Session) -> int:
+    n = 0
+    for game in due_for_lock(session):
+        if settings.auto_money_agent and settings.has_claude:
+            existing = latest_analysis(session, "money", game.id)
+            if not existing or _aware(existing.created_at) < utcnow() - timedelta(hours=6):
+                try:
+                    run_money(session, game)
+                except Exception:  # never let research failure block a lock
+                    log.exception("money research failed for %s", game.id)
+        if settings.has_odds:
+            try:
+                snapshot_odds(session)
+            except Exception:
+                log.exception("odds snapshot failed before lock")
+        try:
+            lock_pick(session, game)
+            n += 1
+        except PickClosed:
+            pass
+    return n
+
+
+def grade(session: Session) -> int:
+    sync_schedule(session)
+    return grade_picks(session)
+
+
+def _with_session(fn):
+    def run():
+        try:
+            with Session(engine) as s:
+                fn(s)
+        except Exception:
+            log.exception("job %s failed", fn.__name__)
+
+    run.__name__ = fn.__name__
+    return run
+
+
+def start_scheduler():
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    sched = BackgroundScheduler(timezone="UTC")
+    now = datetime.now(timezone.utc)
+    sched.add_job(_with_session(sync_schedule), "interval", hours=3, next_run_time=now)
+    sched.add_job(_with_session(snapshot_odds), "interval", hours=settings.odds_refresh_hours, next_run_time=now + timedelta(seconds=30))
+    sched.add_job(_with_session(lock_due), "interval", minutes=5, next_run_time=now + timedelta(minutes=1))
+    sched.add_job(_with_session(grade), "interval", hours=1, next_run_time=now + timedelta(minutes=2))
+    sched.start()
+    return sched
+
+
+def main(argv: list[str]) -> None:
+    logging.basicConfig(level=logging.INFO)
+    init_db()
+    jobs = {"sync": sync_schedule, "odds": snapshot_odds, "lock": lock_due, "grade": grade}
+    if len(argv) != 1 or argv[0] not in jobs:
+        print(f"usage: python -m app.jobs {{{'|'.join(jobs)}}}")
+        sys.exit(2)
+    with Session(engine) as s:
+        print(jobs[argv[0]](s))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

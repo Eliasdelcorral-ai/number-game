@@ -1,0 +1,19 @@
+{# expects: pick, game #}
+{% if pick %}
+  {% set d = pick.detail %}
+  {% set s = d.result.scores %}
+  <div class="pick-line">
+    <span class="pick-label">Pick</span>
+    <strong class="pick-team">{{ pick.winner|team }}</strong>
+    {% if pick.low_confidence %}<span class="chip warn">Low confidence</span>{% endif %}
+    {% if pick.tiebreak %}<span class="chip">Tiebreak: favorite</span>{% endif %}
+    {% if pick.locked %}<span class="chip lock">Locked</span>{% elif game.kickoff and not started %}<span class="chip muted">Draft</span>{% endif %}
+    {% if pick.result %}<span class="chip res res-{{ pick.result }}">{{ {'W':'Won','L':'Lost','P':'Push'}[pick.result] }}</span>{% endif %}
+  </div>
+  <div class="bar" role="img" aria-label="{{ game.away }} {{ s[game.away].total }} – {{ game.home }} {{ s[game.home].total }}">
+    <span class="bar-away" style="width: {{ s[game.away].total }}%">{{ game.away }} {{ s[game.away].total }}</span>
+    <span class="bar-home" style="width: {{ s[game.home].total }}%">{{ game.home }} {{ s[game.home].total }}</span>
+  </div>
+{% else %}
+  <div class="pick-line muted">No pick was locked for this game.</div>
+{% endif %}

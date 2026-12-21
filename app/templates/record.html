@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% set nav = 'record' %}
+{% block title %}Record · Number Game{% endblock %}
+{% macro line(t) -%}
+  {{ t.w }}–{{ t.l }}{% if t.p %}–{{ t.p }}{% endif %} <span class="muted">({{ t.rate|pct(1) if t.rate is not none else '–' }})</span>
+{%- endmacro %}
+{% block content %}
+<section class="card">
+  <h1>Record</h1>
+  <p class="muted">Every pick is locked before kickoff, then graded on the final score.</p>
+  {% if live.count %}
+  <div class="stats">
+    <div><span class="big">{{ live.overall.w }}–{{ live.overall.l }}</span><span class="muted">Number Game</span><span>{{ live.overall.rate|pct(1) if live.overall.rate is not none else '–' }}</span></div>
+    <div><span class="big">{{ live.favorite.w }}–{{ live.favorite.l }}</span><span class="muted">Always the favorite</span><span>{{ live.favorite.rate|pct(1) if live.favorite.rate is not none else '–' }}</span></div>
+  </div>
+  <table class="scores">
+    <thead><tr><th>Sport</th><th>All picks</th><th>Normal</th><th>Low conf.</th><th>Favorite</th></tr></thead>
+    <tbody>
+    {% for sport, t in live.by_sport.items() %}
+      <tr><td>{{ sport|upper }}</td><td>{{ line(t.picks) }}</td><td>{{ line(t.normal) }}</td><td>{{ line(t.low) }}</td><td>{{ line(t.favorite) }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <p>No graded picks yet. Picks lock 15 minutes before kickoff and are graded after the final.</p>
+  {% endif %}
+</section>
+{% if back.count %}
+<section class="card">
+  <h2>Backtests</h2>
+  <p class="small muted">Picks made after the fact from data dated before kickoff, for testing. Not part of the record above.</p>
+  <p>{{ line(back.overall) }} · favorite {{ line(back.favorite) }}</p>
+</section>
+{% endif %}
+<section class="card">
+  <h2>Locked picks</h2>
+  {% if rows %}
+  <ul class="pick-list">
+    {% for p in rows %}{% set g = games.get(p.game_id) %}
+      <li><a href="/game/{{ p.game_id }}">
+        <span>{{ g.away }} @ {{ g.home }}{% if g.is_final %} · {{ g.away_score }}–{{ g.home_score }}{% endif %}</span>
+        <span>Pick <strong>{{ p.winner }}</strong>
+          {% if p.low_confidence %}<span class="chip warn">Low</span>{% endif %}
+          {% if p.backtest %}<span class="chip muted">Backtest</span>{% endif %}
+          {% if p.result %}<span class="chip res res-{{ p.result }}">{{ p.result }}</span>{% else %}<span class="chip muted">Pending</span>{% endif %}</span>
+      </a></li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="muted">Nothing locked yet.</p>{% endif %}
+</section>
+<p class="disclaimer center">{{ DISCLAIMER }}</p>
+{% endblock %}

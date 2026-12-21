@@ -1,0 +1,29 @@
+{# expects `patterns` payload #}
+{% set verified = patterns.claims|selectattr('status', 'equalto', 'verified')|list %}
+{% set unverified = patterns.claims|rejectattr('status', 'equalto', 'verified')|list %}
+{% if verified or patterns.numerology %}
+<ul class="claims">
+  {% for c in verified %}
+    {% set parts = c.text.split(':', 1) %}
+    <li class="verified">{% if parts|length == 2 %}<strong>{{ parts[0] }}:</strong>{{ parts[1] }}{% else %}{{ c.text }}{% endif %}
+      {% include "_source.html" %}</li>
+  {% endfor %}
+  {% for n in patterns.numerology %}
+    {% set parts = n.split(':', 1) %}
+    <li class="numerology"><strong>{{ parts[0] }}:</strong>{{ parts[1] }} <span class="chip muted">computed</span></li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="muted">Claude did not find any pattern it could confirm.</p>
+{% endif %}
+{% if unverified %}
+<details class="unverified-list">
+  <summary>{{ unverified|length }} unverified claim{{ 's' if unverified|length != 1 }} (not counted as fact)</summary>
+  <ul class="claims">
+  {% for c in unverified %}
+    <li class="unverified">{{ c.text }} {% include "_source.html" %} <span class="small muted">{{ c.note }}</span></li>
+  {% endfor %}
+  </ul>
+</details>
+{% endif %}
+{% if patterns.error %}<p class="error small">{{ patterns.error }}</p>{% endif %}

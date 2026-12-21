@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}21+ only · Number Game{% endblock %}
+{% block content %}
+<section class="card gate">
+  <h1>Are you 21 or older?</h1>
+  {% if denied %}
+    <p>Sorry, Number Game is for adults 21 and over.</p>
+    <p>If gambling is causing problems for you or someone you know, help is free and confidential:
+      <a href="{{ HELPLINE_URL }}" rel="noopener" target="_blank">1-800-GAMBLER</a>.</p>
+  {% else %}
+    <p>Number Game studies numerology in sports for fun. Picks are {{ DISCLAIMER|lower }}</p>
+    <form method="post" action="/age" class="gate-buttons">
+      <input type="hidden" name="next" value="{{ next }}">
+      <button name="answer" value="yes" class="btn primary">Yes, I'm 21+</button>
+      <button name="answer" value="no" class="btn">No</button>
+    </form>
+  {% endif %}
+</section>
+{% endblock %}

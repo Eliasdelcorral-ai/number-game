@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% set nav = 'explore' %}
+{% set auto_refresh = 10 if (run and not run.done) else none %}
+{% block title %}Number explorer · Number Game{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Number explorer</h1>
+  <p class="muted">Enter a number, team, player or game. Claude finds patterns and checks each one against a source.</p>
+  <form method="post" action="/explore" class="explore-form">
+    <input name="q" value="{{ q }}" placeholder="73, Bears, Saquon Barkley…" inputmode="text" autocomplete="off" required maxlength="80">
+    <select name="sport" aria-label="Sport">
+      {% for s in SPORTS %}<option value="{{ s.key }}" {{ 'selected' if s.key == sport }}>{{ s.name }}</option>{% endfor %}
+    </select>
+    <button class="btn primary" {{ 'disabled' if not settings_public.has_claude }}>Explore</button>
+  </form>
+  {% if not settings_public.has_claude %}<p class="small muted">Needs ANTHROPIC_API_KEY on the server.</p>{% endif %}
+</section>
+{% if run and not run.done %}
+  <section class="card"><p class="running">Claude is researching “{{ q }}” and checking every source… this page refreshes itself.</p></section>
+{% elif run and run.error %}
+  <section class="card"><p class="error">{{ run.error }}</p></section>
+{% endif %}
+{% if result %}
+<section class="card">
+  <h2>{{ result.subject }}</h2>
+  {% set patterns = result %}
+  {% include "_claims.html" %}
+  <p class="small muted">Researched {{ created|et }} · {{ result.model }}</p>
+</section>
+{% endif %}
+{% endblock %}

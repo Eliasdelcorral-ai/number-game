@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% set nav = 'today' %}
+{% block content %}
+<div class="sport-tabs" role="tablist">
+  {% for s in SPORTS %}
+    <a href="/?sport={{ s.key }}" class="{{ 'on' if s.key == sport.key }} {{ 'soon' if not s.enabled }}">{{ s.name }}</a>
+  {% endfor %}
+</div>
+{% if not sport.enabled %}
+  <section class="card"><h2>{{ sport.name }}: coming soon</h2>
+  <p class="muted">NFL is live first. {{ sport.name }} uses the same pick engine and will be added next.</p></section>
+{% elif not sections %}
+  <section class="card"><p class="muted">No {{ sport.name }} games in the next week.</p></section>
+{% endif %}
+{% for title, items in sections %}
+  <h2 class="section">{{ title }}</h2>
+  {% for it in items %}
+    {% set game = it.game %}{% set pick = it.pick %}
+    {% set started = it.started %}
+    <a class="card game-card" href="/game/{{ game.id }}">
+      <div class="matchup">
+        <span class="teams">{{ game.away }} <span class="at">@</span> {{ game.home }}</span>
+        {% if game.is_final %}
+          <span class="final">{{ game.away_score }}–{{ game.home_score }} F</span>
+        {% else %}
+          <span class="time">{{ game.kickoff|et }}</span>
+        {% endif %}
+      </div>
+      {% include "_pick_badge.html" %}
+    </a>
+  {% endfor %}
+{% endfor %}
+<p class="disclaimer center">{{ DISCLAIMER }}</p>
+{% endblock %}

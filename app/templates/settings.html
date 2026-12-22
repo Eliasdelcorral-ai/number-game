@@ -19,8 +19,8 @@
   <h2>How picks work</h2>
   <ul class="small">
     <li><strong>Numerology:</strong> digits are added until one remains, keeping master numbers 11, 22 and 33. The date number, key players' jersey numbers, the record and the streak are compared using a fixed point table. Rules are fixed before each game and never adjusted to fit a result.</li>
-    <li><strong>Money:</strong> money share vs ticket share, line movement and reported single wagers (whale bet: $5M+, big bet: $1M–$5M). Only signals with a verified source count.</li>
-    <li><strong>Team strength:</strong> market win probability with the vig removed, last-5 form and the official injury report.</li>
+    <li><strong>Money:</strong> Polymarket's money share vs trade share, price movement and the biggest single trades (whale bet: $5M+, big bet: $1M–$5M), each linked to its public transaction. Published splits and news reports count only with a verified source.</li>
+    <li><strong>Team strength:</strong> market win chance (Polymarket, or sportsbook odds when there's no market), last-5 form and the official injury report.</li>
     <li>Every game gets a pick. If the scores are less than 5 points apart, the pick is labelled low confidence. If they tie, the betting favorite gets the pick.</li>
   </ul>
   <p class="small muted">Model: {{ settings_public.model }} · Claude key {{ 'set' if settings_public.has_claude else 'missing' }} · Odds key {{ 'set' if settings_public.has_odds else 'missing' }}</p>

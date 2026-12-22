@@ -26,6 +26,7 @@ class TeamInputs:
     injury_notes: list[str] = field(default_factory=list)
     money_pct: Optional[float] = None  # share of money on this team's side (0-100)
     ticket_pct: Optional[float] = None  # share of tickets on this team's side (0-100)
+    money_source: str = ""  # where the split came from, e.g. "Polymarket trades"
     line_move: Optional[float] = None  # change in implied win probability since the first snapshot
     bets: list[dict] = field(default_factory=list)  # reported single wagers on this team
 
@@ -84,7 +85,7 @@ def score_game(
     if away.win_prob is not None and home.win_prob is not None:
         strength_parts.append((0.7, away.win_prob))
         for t in (away, home):
-            notes[t.team]["strength"].append(f"Market win probability {t.win_prob:.0%} (vig removed)")
+            notes[t.team]["strength"].append(f"Market win probability {t.win_prob:.0%}")
     form_w = {t.team: t.form.count("W") for t in (away, home)}
     if away.form or home.form:
         strength_parts.append((0.2, _share(form_w[away.team], form_w[home.team])))
@@ -106,6 +107,7 @@ def score_game(
         for t in (away, home):
             notes[t.team]["money"].append(
                 f"{t.money_pct:.0f}% of money vs {t.ticket_pct:.0f}% of tickets ({t.money_pct - t.ticket_pct:+.0f})"
+                + (f" · {t.money_source}" if t.money_source else "")
             )
     if away.line_move is not None and abs(away.line_move) >= 0.005:
         money_parts.append(_clamp(0.5 + away.line_move * 5))

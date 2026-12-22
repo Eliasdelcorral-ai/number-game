@@ -1,0 +1,279 @@
+"""Polymarket (free, no key): market price, price movement, money flow and the biggest trades.
+
+Every Polymarket trade is public and timestamped, so a trade is its own source (a link to the
+transaction), and a pick for a past game can use only trades made before kickoff.
+
+APIs used (all public, read-only):
+  Gamma  https://gamma-api.polymarket.com  /events, /events/slug/{slug}   find the game's market
+  Data   https://data-api.polymarket.com   /trades?market=<conditionId>    individual trades
+  CLOB   https://clob.polymarket.com       /prices-history?market=<token>  price over time
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
+
+import httpx
+
+from ..config import BIG_BET_USD, WHALE_BET_USD
+from ..sports.nfl_teams import TEAMS
+
+log = logging.getLogger(__name__)
+
+GAMMA = "https://gamma-api.polymarket.com"
+DATA = "https://data-api.polymarket.com"
+CLOB = "https://clob.polymarket.com"
+
+LARGE_TRADE_USD = 10_000  # trades this size and up are listed as "big money"
+MAX_TRADE_PAGES = 6  # 500 trades a page
+
+Getter = Callable[[str, dict[str, Any]], Any]
+
+
+class PolymarketError(RuntimeError):
+    pass
+
+
+def http_get(url: str, params: dict[str, Any]) -> Any:
+    try:
+        resp = httpx.get(url, params=params, timeout=20, headers={"User-Agent": "NumberGame/0.1"})
+    except httpx.HTTPError as exc:
+        raise PolymarketError(f"could not reach Polymarket: {exc}") from exc
+    if resp.status_code == 404:
+        return None
+    if resp.status_code != 200:
+        raise PolymarketError(f"Polymarket returned {resp.status_code} for {url}")
+    return resp.json()
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _json_list(v: Any) -> list:
+    if isinstance(v, list):
+        return v
+    if isinstance(v, str) and v:
+        try:
+            out = json.loads(v)
+            return out if isinstance(out, list) else []
+        except json.JSONDecodeError:
+            return []
+    return []
+
+
+def team_for(text: str, teams: tuple[str, str]) -> Optional[str]:
+    """Map a Polymarket outcome or title fragment to one of the two team codes."""
+    t = (text or "").lower()
+    for code in teams:
+        name = TEAMS.get(code, code)
+        nickname = name.split()[-1].lower()
+        if t == code.lower() or nickname in t or name.lower() in t:
+            return code
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Finding the game's market
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class GameMarket:
+    event_slug: str
+    title: str
+    question: str
+    condition_id: str
+    outcomes: list[str]
+    token_ids: list[str]
+    prices: list[float]
+    volume: float
+    teams: dict[str, str]  # outcome -> team code
+
+    @property
+    def url(self) -> str:
+        return f"https://polymarket.com/event/{self.event_slug}"
+
+    def token_for(self, team: str) -> Optional[str]:
+        for outcome, tok in zip(self.outcomes, self.token_ids):
+            if self.teams.get(outcome) == team:
+                return tok
+        return None
+
+
+def _slug_guesses(away: str, home: str, local_date: str) -> list[str]:
+    a, h = away.lower(), home.lower()
+    return [f"nfl-{a}-{h}-{local_date}", f"nfl-{h}-{a}-{local_date}"]
+
+
+def _pick_moneyline(event: dict, teams: tuple[str, str]) -> Optional[GameMarket]:
+    best = None
+    for m in event.get("markets") or []:
+        outcomes = [str(o) for o in _json_list(m.get("outcomes"))]
+        if len(outcomes) != 2:
+            continue
+        mapping = {o: team_for(o, teams) for o in outcomes}
+        if set(mapping.values()) != set(teams):
+            continue  # not a "which team wins" market (e.g. Yes/No props, totals)
+        q = (m.get("question") or "").lower()
+        if "spread" in q or "o/u" in q or "half" in q or "quarter" in q:
+            continue
+        market = GameMarket(
+            event_slug=event.get("slug") or "",
+            title=event.get("title") or m.get("question") or "",
+            question=m.get("question") or "",
+            condition_id=m.get("conditionId") or "",
+            outcomes=outcomes,
+            token_ids=[str(t) for t in _json_list(m.get("clobTokenIds"))],
+            prices=[float(p) for p in _json_list(m.get("outcomePrices"))],
+            volume=float(m.get("volumeNum") or m.get("volume") or 0),
+            teams=mapping,
+        )
+        if (m.get("sportsMarketType") or "").lower() == "moneyline":
+            return market
+        if best is None or market.volume > best.volume:
+            best = market
+    return best
+
+
+def find_game_market(away: str, home: str, local_date: str, kickoff: datetime, get: Getter = http_get) -> Optional[GameMarket]:
+    teams = (away, home)
+    for slug in _slug_guesses(away, home, local_date):
+        event = get(f"{GAMMA}/events/slug/{slug}", {})
+        if isinstance(event, dict) and event:
+            found = _pick_moneyline(event, teams)
+            if found:
+                return found
+    # Fall back to scanning NFL events around kickoff and matching both team names in the title.
+    kickoff = _aware(kickoff)
+    for closed in ("false", "true"):
+        events = get(
+            f"{GAMMA}/events",
+            {
+                "tag_slug": "nfl",
+                "closed": closed,
+                "limit": 500,
+                "end_date_min": (kickoff - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "end_date_max": (kickoff + timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+        ) or []
+        for ev in events:
+            title = (ev.get("title") or "").lower()
+            if all(TEAMS[c].split()[-1].lower() in title for c in teams):
+                found = _pick_moneyline(ev, teams)
+                if found:
+                    return found
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Trades, money flow, price movement
+# ---------------------------------------------------------------------------
+
+
+def fetch_trades(condition_id: str, cutoff: Optional[datetime], get: Getter = http_get) -> list[dict]:
+    """All trades on the market made before `cutoff` (newest first, capped)."""
+    out: list[dict] = []
+    for page in range(MAX_TRADE_PAGES):
+        rows = get(f"{DATA}/trades", {"market": condition_id, "limit": 500, "offset": page * 500, "takerOnly": "true"}) or []
+        out.extend(rows)
+        if len(rows) < 500:
+            break
+    if cutoff is not None:
+        ts = _aware(cutoff).timestamp()
+        out = [t for t in out if float(t.get("timestamp") or 0) < ts]
+    return out
+
+
+def _trade_view(t: dict, market: GameMarket) -> Optional[dict]:
+    outcome = str(t.get("outcome") or "")
+    team = market.teams.get(outcome) or team_for(outcome, tuple(market.teams.values()))
+    if not team:
+        return None
+    other = next(c for c in market.teams.values() if c != team)
+    side = (t.get("side") or "BUY").upper()
+    usd = float(t.get("size") or 0) * float(t.get("price") or 0)
+    on_team = team if side == "BUY" else other  # selling one side is money against it
+    wallet = t.get("proxyWallet") or ""
+    who = t.get("name") or t.get("pseudonym") or (wallet[:6] + "…" + wallet[-4:] if wallet else "unknown")
+    tx = t.get("transactionHash") or ""
+    return {
+        "team": on_team,
+        "outcome": outcome,
+        "side": side,
+        "usd": round(usd, 2),
+        "price": float(t.get("price") or 0),
+        "timestamp": int(float(t.get("timestamp") or 0)),
+        "trader": who,
+        "wallet": wallet,
+        "profile_url": f"https://polymarket.com/profile/{wallet}" if wallet else "",
+        "source_url": f"https://polygonscan.com/tx/{tx}" if tx else market.url,
+        "label": "whale bet" if usd >= WHALE_BET_USD else "big bet" if usd >= BIG_BET_USD else "",
+    }
+
+
+def price_history(token_id: str, cutoff: Optional[datetime], get: Getter = http_get) -> list[tuple[int, float]]:
+    data = get(f"{CLOB}/prices-history", {"market": token_id, "interval": "max", "fidelity": 60}) or {}
+    pts = [(int(p["t"]), float(p["p"])) for p in data.get("history", []) if "t" in p and "p" in p]
+    if cutoff is not None:
+        ts = _aware(cutoff).timestamp()
+        pts = [p for p in pts if p[0] < ts]
+    return sorted(pts)
+
+
+def game_snapshot(
+    away: str, home: str, local_date: str, kickoff: datetime, *, cutoff: Optional[datetime] = None, get: Getter = http_get
+) -> dict[str, Any]:
+    """Everything the app uses from Polymarket for one game, as of `cutoff` (default: now)."""
+    now = datetime.now(timezone.utc)
+    out: dict[str, Any] = {"found": False, "fetched_at": now.isoformat(), "cutoff": cutoff.isoformat() if cutoff else None}
+    try:
+        market = find_game_market(away, home, local_date, kickoff, get)
+        if not market:
+            out["note"] = "No Polymarket market found for this game."
+            return out
+        out.update(found=True, url=market.url, title=market.title, question=market.question, volume=market.volume)
+
+        # Price now (or at cutoff) and where it started, from the price history.
+        prob, open_prob = {}, {}
+        for team in (away, home):
+            tok = market.token_for(team)
+            hist = price_history(tok, cutoff, get) if tok else []
+            if hist:
+                open_prob[team], prob[team] = hist[0][1], hist[-1][1]
+        if not prob and market.prices and cutoff is None:
+            prob = {market.teams[o]: p for o, p in zip(market.outcomes, market.prices)}
+        if len(prob) == 2:
+            total = prob[away] + prob[home] or 1
+            out["prob"] = {t: prob[t] / total for t in prob}
+        if len(open_prob) == 2:
+            total = open_prob[away] + open_prob[home] or 1
+            out["open_prob"] = {t: open_prob[t] / total for t in open_prob}
+            if "prob" in out:
+                out["move"] = {t: out["prob"][t] - out["open_prob"][t] for t in (away, home)}
+
+        # Money flow: share of trades ("tickets") and of dollars on each team.
+        views = [v for t in fetch_trades(market.condition_id, cutoff, get) if (v := _trade_view(t, market))]
+        tickets = {away: 0, home: 0}
+        cash = {away: 0.0, home: 0.0}
+        for v in views:
+            tickets[v["team"]] += 1
+            cash[v["team"]] += v["usd"]
+        n, total_cash = sum(tickets.values()), sum(cash.values())
+        out["trades_counted"] = n
+        out["cash_total"] = round(total_cash, 2)
+        if n and total_cash:
+            out["flow"] = {
+                t: {"ticket_pct": 100 * tickets[t] / n, "money_pct": 100 * cash[t] / total_cash, "usd": round(cash[t], 2), "trades": tickets[t]}
+                for t in (away, home)
+            }
+        big = sorted((v for v in views if v["usd"] >= LARGE_TRADE_USD), key=lambda v: -v["usd"])
+        out["big_trades"] = big[:15]
+        out["whales"] = [v for v in big if v["label"]]
+    except PolymarketError as exc:
+        out["error"] = str(exc)
+    return out

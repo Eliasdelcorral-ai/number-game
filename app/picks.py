@@ -38,6 +38,20 @@ def money_payload_as_of(session: Session, game: Game, as_of: Optional[datetime])
     return row.payload if row else None
 
 
+def polymarket_payload_as_of(session: Session, game: Game, as_of: Optional[datetime]) -> Optional[dict]:
+    """Latest Polymarket snapshot. For a backtest (as_of set) only a snapshot cut off at as_of counts."""
+    rows = session.exec(
+        select(Analysis).where(Analysis.kind == "polymarket", Analysis.key == game.id).order_by(Analysis.created_at.desc())
+    ).all()
+    for row in rows:
+        p = row.payload
+        if as_of is None:
+            return p
+        if p.get("cutoff") and datetime.fromisoformat(p["cutoff"]) <= _aware(as_of):
+            return p
+    return None
+
+
 def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = None, use_money: bool = True) -> dict[str, Any]:
     """Everything the game page and the pick need, using only information from before `as_of`."""
     weights = get_weights(session)
@@ -49,25 +63,52 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
     lines = odds_api.line_view(session, game, as_of)
     money_payload = money_payload_as_of(session, game, as_of) if use_money else None
     money = money_inputs(money_payload, game.away, game.home)
+    pm = polymarket_payload_as_of(session, game, as_of) or {}
+    pm_ok = bool(pm.get("found"))
+
+    # Market probability: Polymarket first, then The Odds API / schedule line.
+    if pm_ok and pm.get("prob"):
+        win_prob, favorite, prob_source = pm["prob"], max(pm["prob"], key=pm["prob"].get), "Polymarket"
+        if pm["prob"][game.away] == pm["prob"][game.home]:
+            favorite = None
+    elif lines.get("available"):
+        win_prob, favorite, prob_source = lines["prob"], lines.get("favorite"), lines["source_label"]
+    else:
+        win_prob, favorite, prob_source = None, None, ""
+    if pm_ok and pm.get("move"):
+        move = pm["move"]
+    elif lines.get("available") and lines["snapshots"] > 1:
+        move = lines["move"]
+    else:
+        move = None
+    # Money share: a verified published split first, otherwise Polymarket's trade flow.
+    split, split_source = money["split"], "published splits"
+    if not split and pm_ok and pm.get("flow"):
+        f = pm["flow"]
+        split = {t: (f[t]["money_pct"], f[t]["ticket_pct"]) for t in (game.away, game.home)}
+        split_source = f"Polymarket, {pm.get('trades_counted', 0)} trades"
+    bets = {t: list(money["bets"][t]) for t in (game.away, game.home)}
+    for w in pm.get("whales", []) if pm_ok else []:
+        bets[w["team"]].append({"amount_usd": w["usd"], "label": w["label"], "sportsbook": "Polymarket", "source_url": w["source_url"]})
 
     inputs = {}
     for side, ctx in ctxs.items():
         t = ctx.team
-        split = money["split"]
         inputs[side] = TeamInputs(
             team=t,
             numerology_raw=num[side].raw,
             numerology_lines=num[side].lines,
-            win_prob=lines["prob"][t] if lines.get("available") else None,
+            win_prob=win_prob[t] if win_prob else None,
             form=ctx.last5,
             injury_load=nfl.injury_load(ctx),
             injury_notes=[f"{i.name} ({i.position}) {i.status}" for i in ctx.injuries if i.key_player or i.status == "Out"][:6],
             money_pct=split[t][0] if split else None,
             ticket_pct=split[t][1] if split else None,
-            line_move=lines["move"][t] if lines.get("available") and lines["snapshots"] > 1 else None,
-            bets=money["bets"][t],
+            money_source=split_source if split else "",
+            line_move=move[t] if move else None,
+            bets=bets[t],
         )
-    result = score_game(inputs["away"], inputs["home"], weights, lines.get("favorite"))
+    result = score_game(inputs["away"], inputs["home"], weights, favorite)
 
     matchup = {}
     for side, ctx in ctxs.items():
@@ -101,6 +142,8 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
             "bets": money["bets"],
             "used": use_money,
         },
+        "polymarket": pm,
+        "prob_source": prob_source,
         "result": {
             "winner": result.winner,
             "loser": result.loser,
@@ -111,7 +154,7 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
             "reasons": result.reasons,
             "part_notes": result.part_notes,
         },
-        "favorite": lines.get("favorite"),
+        "favorite": favorite,
         "sources": nfl.SOURCE_PAGES,
         "disclaimer": DISCLAIMER,
     }
@@ -159,8 +202,8 @@ def upsert_pick(
     analysis = analyze_game(session, game, as_of=as_of if backtest else None, use_money=not backtest)
     if backtest:
         analysis["money"]["note"] = (
-            "Backtest: money splits and bet reports are not used, because pages read today could include "
-            "information from after kickoff."
+            "Backtest: news reports of splits and bets are not used, because pages read today could include "
+            "information from after kickoff. Polymarket trades and prices are used only up to the lock time."
         )
     r = analysis["result"]
     pick = pick or Pick(game_id=game.id, sport=game.sport, kickoff=kickoff, winner="", loser="", winner_score=0, loser_score=0)

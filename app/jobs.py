@@ -1,6 +1,6 @@
 """Background jobs: schedule sync, odds snapshots, pick locking, grading. Also callable by hand:
 
-    python -m app.jobs sync | odds | lock | grade
+    python -m app.jobs sync | odds | polymarket | lock | grade
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from .config import settings
 from .db import Analysis, Game, engine, init_db, latest_analysis, utcnow
 from .numerology import date_number
 from .picks import PickClosed, due_for_lock, grade_picks, lock_pick
-from .sources import odds_api
+from .sources import odds_api, polymarket
 from .sports import nfl
 from .sports.nfl_teams import full_name
 
@@ -42,6 +42,30 @@ def snapshot_odds(session: Session) -> Optional[dict]:
         log.info("no ODDS_API_KEY; skipping odds snapshot")
         return None
     return odds_api.snapshot_odds(session, "nfl")
+
+
+def refresh_polymarket(session: Session, game: Game, *, cutoff: Optional[datetime] = None) -> Analysis:
+    payload = polymarket.game_snapshot(game.away, game.home, game.local_date, _aware(game.kickoff), cutoff=cutoff)
+    return store_analysis(session, "polymarket", game.id, payload)
+
+
+def refresh_polymarket_upcoming(session: Session) -> int:
+    """Hourly: refresh Polymarket for games in the next 8 days, then refresh their draft picks."""
+    from .picks import upsert_pick
+
+    now = utcnow()
+    n = 0
+    for g in session.exec(select(Game).where(Game.kickoff > now, Game.kickoff < now + timedelta(days=8))):
+        row = refresh_polymarket(session, g)
+        if row.payload.get("error"):
+            log.warning("polymarket %s: %s", g.id, row.payload["error"])
+            continue
+        try:
+            upsert_pick(session, g)
+        except PickClosed:
+            pass
+        n += 1
+    return n
 
 
 def store_analysis(session: Session, kind: str, key: str, payload: dict) -> Analysis:
@@ -102,6 +126,10 @@ def lock_due(session: Session) -> int:
                     run_money(session, game)
                 except Exception:  # never let research failure block a lock
                     log.exception("money research failed for %s", game.id)
+        try:
+            refresh_polymarket(session, game)
+        except Exception:
+            log.exception("polymarket refresh failed before lock")
         if settings.has_odds:
             try:
                 snapshot_odds(session)
@@ -139,6 +167,7 @@ def start_scheduler():
     now = datetime.now(timezone.utc)
     sched.add_job(_with_session(sync_schedule), "interval", hours=3, next_run_time=now)
     sched.add_job(_with_session(snapshot_odds), "interval", hours=settings.odds_refresh_hours, next_run_time=now + timedelta(seconds=30))
+    sched.add_job(_with_session(refresh_polymarket_upcoming), "interval", hours=1, next_run_time=now + timedelta(seconds=45))
     sched.add_job(_with_session(lock_due), "interval", minutes=5, next_run_time=now + timedelta(minutes=1))
     sched.add_job(_with_session(grade), "interval", hours=1, next_run_time=now + timedelta(minutes=2))
     sched.start()
@@ -148,7 +177,7 @@ def start_scheduler():
 def main(argv: list[str]) -> None:
     logging.basicConfig(level=logging.INFO)
     init_db()
-    jobs = {"sync": sync_schedule, "odds": snapshot_odds, "lock": lock_due, "grade": grade}
+    jobs = {"sync": sync_schedule, "odds": snapshot_odds, "polymarket": refresh_polymarket_upcoming, "lock": lock_due, "grade": grade}
     if len(argv) != 1 or argv[0] not in jobs:
         print(f"usage: python -m app.jobs {{{'|'.join(jobs)}}}")
         sys.exit(2)

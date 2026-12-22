@@ -93,8 +93,50 @@
   </form>
 </section>
 
+<section class="card" id="bigmoney">
+  <h2>Big money · Polymarket</h2>
+  {% set pm = detail.polymarket if detail else none %}
+  {% if pm and pm.found %}
+    <p class="small muted"><a href="{{ pm.url }}" target="_blank" rel="noopener">{{ pm.title }}</a> · volume ${{ '{:,.0f}'.format(pm.volume or 0) }}
+      {% if pm.cutoff %} · trades before {{ pm.cutoff|et }}{% endif %}</p>
+    {% if pm.flow %}
+    <table class="scores">
+      <thead><tr><th></th><th>{{ game.away }}</th><th>{{ game.home }}</th></tr></thead>
+      <tbody>
+        {% if pm.prob %}<tr><td>Win chance</td><td>{{ pm.prob[game.away]|pct }}</td><td>{{ pm.prob[game.home]|pct }}</td></tr>{% endif %}
+        {% if pm.move %}<tr><td>Moved since open</td><td>{{ '%+.1f'|format(pm.move[game.away]*100) }}</td><td>{{ '%+.1f'|format(pm.move[game.home]*100) }}</td></tr>{% endif %}
+        <tr><td>Money</td><td>{{ pm.flow[game.away].money_pct|round|int }}%</td><td>{{ pm.flow[game.home].money_pct|round|int }}%</td></tr>
+        <tr><td>Trades</td><td>{{ pm.flow[game.away].ticket_pct|round|int }}%</td><td>{{ pm.flow[game.home].ticket_pct|round|int }}%</td></tr>
+        <tr><td>Dollars</td><td>${{ '{:,.0f}'.format(pm.flow[game.away].usd) }}</td><td>${{ '{:,.0f}'.format(pm.flow[game.home].usd) }}</td></tr>
+      </tbody>
+    </table>
+    <p class="small muted">Based on {{ pm.trades_counted }} trades. When the money share is bigger than the trade share, bigger bettors lean that way.</p>
+    {% endif %}
+    <h3>Biggest trades</h3>
+    {% if pm.big_trades %}
+      <ul class="claims">
+      {% for b in pm.big_trades[:10] %}
+        <li class="verified">{% if b.label %}<span class="chip {{ 'whale' if b.label == 'whale bet' else 'big' }}">{{ b.label|capitalize }}</span> {% endif %}
+          <strong>${{ '{:,.0f}'.format(b.usd) }}</strong> on {{ b.team }}
+          <span class="muted">· {{ 'bought' if b.side == 'BUY' else 'sold' }} {{ b.outcome }} at {{ (b.price*100)|round|int }}¢ ·
+          {% if b.profile_url %}<a href="{{ b.profile_url }}" target="_blank" rel="noopener nofollow">{{ b.trader }}</a>{% else %}{{ b.trader }}{% endif %}</span>
+          <a class="src ok" href="{{ b.source_url }}" target="_blank" rel="noopener nofollow">✓ trade</a></li>
+      {% endfor %}
+      </ul>
+    {% else %}<p class="muted">No trades of $10,000 or more yet.</p>{% endif %}
+    {% if not pm.whales %}<p>No whale ($5M+) or big ($1M+) bets on Polymarket.</p>{% endif %}
+    <p class="small muted">Updated {{ pm.fetched_at|et }}. Trades are public records on Polymarket.</p>
+  {% elif pm and pm.error %}
+    <p class="error">Couldn't reach Polymarket: {{ pm.error }}</p>
+  {% elif pm %}
+    <p class="muted">{{ pm.note or 'No Polymarket market for this game.' }}</p>
+  {% else %}
+    <p class="muted">Polymarket hasn't been checked for this game yet. It refreshes every hour.</p>
+  {% endif %}
+</section>
+
 <section class="card" id="money">
-  <h2>Money signals</h2>
+  <h2>Odds and reported bets</h2>
   {% if detail and detail.lines.available %}
     {% set L = detail.lines %}
     <table class="scores">

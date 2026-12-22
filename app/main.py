@@ -21,8 +21,7 @@ from .config import DEFAULT_WEIGHTS, DISCLAIMER, HELPLINE_TEXT, HELPLINE_URL, RO
 from .db import Analysis, Game, engine, get_session, get_weights, init_db, latest_analysis, set_weights, utcnow
 from .picks import PickClosed, get_pick, lock_pick, record_summary, upsert_pick
 from .sources import markets
-from .sports.base import SPORTS, SPORTS_BY_KEY
-from .sports.nfl_teams import full_name
+from .sports.base import SPORTS, SPORTS_BY_KEY, team_name
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
@@ -99,7 +98,7 @@ def fmt_clock(v: Any) -> str:
     return local.strftime("%a %-I:%M %p")
 
 
-templates.env.filters.update(et=fmt_et, odds=fmt_odds, spread=fmt_spread, pct=fmt_pct, team=full_name, clock=fmt_clock)
+templates.env.filters.update(et=fmt_et, odds=fmt_odds, spread=fmt_spread, pct=fmt_pct, team=team_name, clock=fmt_clock)
 templates.env.globals.update(
     DISCLAIMER=DISCLAIMER,
     HELPLINE_TEXT=HELPLINE_TEXT,
@@ -195,6 +194,11 @@ def _pick_for(session: Session, game: Game) -> Any:
     return pick  # unlocked draft from before kickoff, shown as "not locked"
 
 
+# The NBA plays up to 15 games a day, so its Today page covers fewer days than the NFL's.
+TODAY_DAYS_BACK = {"nfl": 4, "nba": 1}
+TODAY_DAYS_AHEAD = {"nfl": 8, "nba": 2}
+
+
 @app.get("/", response_class=HTMLResponse)
 def today(request: Request, sport: str = "nfl", session: Session = Depends(get_session)):
     sp = SPORTS_BY_KEY.get(sport) or SPORTS_BY_KEY["nfl"]
@@ -204,7 +208,11 @@ def today(request: Request, sport: str = "nfl", session: Session = Depends(get_s
         today_et = now.astimezone(ET).date()
         games = session.exec(
             select(Game)
-            .where(Game.sport == sp.key, Game.kickoff >= now - timedelta(days=4), Game.kickoff <= now + timedelta(days=8))
+            .where(
+                Game.sport == sp.key,
+                Game.kickoff >= now - timedelta(days=TODAY_DAYS_BACK.get(sp.key, 4)),
+                Game.kickoff <= now + timedelta(days=TODAY_DAYS_AHEAD.get(sp.key, 8)),
+            )
             .order_by(Game.kickoff)
         ).all()
         groups: dict[str, list] = {"Today": [], "Coming up": [], "Recent results": []}

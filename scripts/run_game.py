@@ -22,7 +22,7 @@ from sqlmodel import Session, select  # noqa: E402
 from app import jobs, picks  # noqa: E402
 from app.config import DISCLAIMER, settings  # noqa: E402
 from app.db import Game, engine, init_db  # noqa: E402
-from app.sports import nfl  # noqa: E402
+
 
 
 def find_game(session: Session, ref: str) -> Game:
@@ -105,7 +105,7 @@ def main() -> None:
 
         if not args.game:
             ap.error("give a game id, or --explore")
-        nfl.sync_games(s, nfl.current_season(date.today()))
+        jobs.sync_schedule(s)
         game = find_game(s, args.game)
         print(f"{game.id}: {game.away} @ {game.home}, kickoff {game.kickoff:%Y-%m-%d %H:%M} UTC"
               + (f", final {game.away_score}-{game.home_score}" if game.is_final else ""))

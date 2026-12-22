@@ -81,7 +81,7 @@ def refresh(game: Game, *, store: Optional[bool] = None) -> dict[str, dict]:
             snaps = {}
             for name, mod in (("polymarket", polymarket), ("kalshi", kalshi)):
                 try:
-                    snaps[name] = mod.game_snapshot(*args, cache=e.caches[name])
+                    snaps[name] = mod.game_snapshot(*args, cache=e.caches[name], sport=game.sport)
                 except Exception as exc:  # noqa: BLE001 - one market failing shouldn't hide the other
                     log.exception("live %s refresh failed for %s", name, game.id)
                     snaps[name] = {"found": False, "error": str(exc), "source": name.capitalize()}

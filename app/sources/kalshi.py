@@ -9,7 +9,7 @@ APIs used (public, read-only), base https://api.elections.kalshi.com/trade-api/v
   /markets/trades?ticker=&min_ts=&max_ts=        individual trades, newest first, with a cursor
   /series/KXNFLGAME/markets/{t}/candlesticks     price over time (daily candles for the open)
 
-NFL game events are named KXNFLGAME-<yy><MON><dd><AWAY><HOME>, by the local (ET) game date,
+Game events are named KXNFLGAME- / KXNBAGAME-<yy><MON><dd><AWAY><HOME>, by the local (ET) game date,
 e.g. KXNFLGAME-26DEC24HOUPHI. Each market's ticker ends with its team code.
 """
 
@@ -27,12 +27,12 @@ from .markets import FLOW_WINDOW_HOURS, TradeBook, bet_label, normalize
 log = logging.getLogger(__name__)
 
 API = "https://api.elections.kalshi.com/trade-api/v2"
-SERIES = "KXNFLGAME"
+SERIES = {"nfl": "KXNFLGAME", "nba": "KXNBAGAME"}
 MAX_TRADE_PAGES = 40  # per team market, 1,000 trades a page
 
-# nflverse code -> Kalshi code, where they differ
-TO_KALSHI = {"JAX": "JAC", "LA": "LAR"}
-FROM_KALSHI = {v: k for k, v in TO_KALSHI.items()}
+# our code -> Kalshi code, where they differ
+TO_KALSHI = {"nfl": {"JAX": "JAC", "LA": "LAR"}, "nba": {}}
+FROM_KALSHI = {sp: {v: k for k, v in m.items()} for sp, m in TO_KALSHI.items()}
 
 Getter = Callable[[str, dict[str, Any]], Any]
 
@@ -67,38 +67,44 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def kcode(team: str) -> str:
-    return TO_KALSHI.get(team, team)
+def kcode(team: str, sport: str = "nfl") -> str:
+    return TO_KALSHI.get(sport, {}).get(team, team)
 
 
-def ncode(kalshi_code: str) -> str:
-    return FROM_KALSHI.get(kalshi_code, kalshi_code)
+def ncode(kalshi_code: str, sport: str = "nfl") -> str:
+    return FROM_KALSHI.get(sport, {}).get(kalshi_code, kalshi_code)
 
 
-def event_tickers(away: str, home: str, local_date: str, kickoff: datetime) -> list[str]:
+def series(sport: str) -> str:
+    return SERIES.get(sport, SERIES["nfl"])
+
+
+def event_tickers(away: str, home: str, local_date: str, kickoff: datetime, sport: str = "nfl") -> list[str]:
     dates = [date.fromisoformat(local_date), _aware(kickoff).date()]
     out = []
     for d in dict.fromkeys(dates):
         stamp = f"{d:%y}{d.strftime('%b').upper()}{d:%d}"
         for a, h in ((away, home), (home, away)):
-            out.append(f"{SERIES}-{stamp}{kcode(a)}{kcode(h)}")
+            out.append(f"{series(sport)}-{stamp}{kcode(a, sport)}{kcode(h, sport)}")
     return out
 
 
-def find_event(away: str, home: str, local_date: str, kickoff: datetime, get: Getter = http_get) -> Optional[dict]:
+def find_event(
+    away: str, home: str, local_date: str, kickoff: datetime, get: Getter = http_get, sport: str = "nfl"
+) -> Optional[dict]:
     """The game's event with its two markets mapped to our team codes: {"ticker", "title", "markets": {team: market}}."""
-    for ticker in event_tickers(away, home, local_date, kickoff):
+    for ticker in event_tickers(away, home, local_date, kickoff, sport):
         data = get(f"{API}/events/{ticker}", {})
         if not data or not data.get("markets"):
             continue
         markets = {}
         for m in data["markets"]:
-            team = ncode(str(m.get("ticker", "")).rsplit("-", 1)[-1])
+            team = ncode(str(m.get("ticker", "")).rsplit("-", 1)[-1], sport)
             if team in (away, home):
                 markets[team] = m
         if len(markets) == 2:
             ev = data.get("event") or {}
-            return {"ticker": ticker, "title": ev.get("title") or ticker, "markets": markets}
+            return {"ticker": ticker, "series": series(sport), "title": ev.get("title") or ticker, "markets": markets}
     return None
 
 
@@ -160,13 +166,13 @@ def trade_view(t: dict, market_team: str, other: str) -> Optional[dict]:
     }
 
 
-def _open_price(ticker: str, open_time: str, end_ts: int, get: Getter) -> Optional[float]:
+def _open_price(ticker: str, open_time: str, end_ts: int, get: Getter, series_ticker: str = "KXNFLGAME") -> Optional[float]:
     """First daily close after the market opened (closes are None on days with no trades)."""
     try:
         start = int(datetime.fromisoformat(open_time.replace("Z", "+00:00")).timestamp())
     except (ValueError, AttributeError):
         start = end_ts - 21 * 86400
-    data = get(f"{API}/series/{SERIES}/markets/{ticker}/candlesticks", {"start_ts": start, "end_ts": end_ts, "period_interval": 1440}) or {}
+    data = get(f"{API}/series/{series_ticker}/markets/{ticker}/candlesticks", {"start_ts": start, "end_ts": end_ts, "period_interval": 1440}) or {}
     for c in data.get("candlesticks") or []:
         close = ((c.get("price") or {}).get("close_dollars"))
         if close is not None and int(c.get("end_period_ts") or 0) <= end_ts:
@@ -183,6 +189,7 @@ def game_snapshot(
     cutoff: Optional[datetime] = None,
     get: Getter = http_get,
     cache: Optional[dict] = None,
+    sport: str = "nfl",
 ) -> dict[str, Any]:
     """Everything the app uses from Kalshi for one game, as of `cutoff` (default: now).
 
@@ -193,7 +200,7 @@ def game_snapshot(
     if cutoff is not None:
         cache = None
     try:
-        ev = (cache or {}).get("event") or find_event(away, home, local_date, kickoff, get)
+        ev = (cache or {}).get("event") or find_event(away, home, local_date, kickoff, get, sport)
         if not ev:
             out["note"] = "No Kalshi market found for this game."
             return out
@@ -236,7 +243,7 @@ def game_snapshot(
                 prob[team] = float(m["last_price_dollars"])
             op = (cache or {}).get("open", {}).get(team)
             if op is None:
-                op = _open_price(m["ticker"], m.get("open_time") or "", end_ts, get)
+                op = _open_price(m["ticker"], m.get("open_time") or "", end_ts, get, ev.get("series", series(sport)))
                 if cache is not None and op is not None:
                     cache.setdefault("open", {})[team] = op
             if op is not None:

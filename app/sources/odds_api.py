@@ -141,7 +141,7 @@ def line_view(session: Session, game: Game, as_of: Optional[datetime] = None) ->
     return {
         "available": True,
         "source": last.source,
-        "source_label": "The Odds API (median of US books)" if last.source == "odds_api" else "nflverse schedule feed",
+        "source_label": "The Odds API (median of US books)" if last.source == "odds_api" else ("nflverse schedule feed" if game.sport == "nfl" else "ESPN (DraftKings line)"),
         "snapshots": len(use),
         "opening": first,
         "current": last,

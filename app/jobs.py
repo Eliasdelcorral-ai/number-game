@@ -20,7 +20,7 @@ from .numerology import date_number
 from .picks import PickClosed, due_for_lock, grade_picks, lock_pick
 from .sources import kalshi, odds_api, polymarket
 from .sports import nfl
-from .sports.nfl_teams import full_name
+from .sports.base import SPORTS_BY_KEY, adapter, enabled_sports, team_name
 
 log = logging.getLogger(__name__)
 
@@ -30,9 +30,17 @@ def _aware(dt: datetime) -> datetime:
 
 
 def sync_schedule(session: Session) -> int:
-    n = nfl.sync_games(session, nfl.current_season())
+    """Games and scores for every enabled sport. One sport failing doesn't stop the others."""
+    n = 0
+    for sport in enabled_sports():
+        mod = adapter(sport)
+        try:
+            n += mod.sync_games(session, mod.current_season())
+        except Exception:
+            log.exception("%s schedule sync failed", sport)
+            session.rollback()
     now = utcnow()
-    for g in session.exec(select(Game).where(Game.kickoff > now, Game.kickoff < now + timedelta(days=14))):
+    for g in session.exec(select(Game).where(Game.sport == "nfl", Game.kickoff > now, Game.kickoff < now + timedelta(days=14))):
         nfl.record_schedule_snapshot(session, g)
     return n
 
@@ -45,12 +53,12 @@ def snapshot_odds(session: Session) -> Optional[dict]:
 
 
 def refresh_polymarket(session: Session, game: Game, *, cutoff: Optional[datetime] = None) -> Analysis:
-    payload = polymarket.game_snapshot(game.away, game.home, game.local_date, _aware(game.kickoff), cutoff=cutoff)
+    payload = polymarket.game_snapshot(game.away, game.home, game.local_date, _aware(game.kickoff), cutoff=cutoff, sport=game.sport)
     return store_analysis(session, "polymarket", game.id, payload)
 
 
 def refresh_kalshi(session: Session, game: Game, *, cutoff: Optional[datetime] = None) -> Analysis:
-    payload = kalshi.game_snapshot(game.away, game.home, game.local_date, _aware(game.kickoff), cutoff=cutoff)
+    payload = kalshi.game_snapshot(game.away, game.home, game.local_date, _aware(game.kickoff), cutoff=cutoff, sport=game.sport)
     return store_analysis(session, "kalshi", game.id, payload)
 
 
@@ -66,6 +74,9 @@ def refresh_markets(session: Session, game: Game, *, cutoff: Optional[datetime] 
     return out
 
 
+MARKET_DAYS_AHEAD = {"nfl": 8, "nba": 2}  # NBA: up to 15 games a day, so only the next two days
+
+
 def refresh_polymarket_upcoming(session: Session) -> int:
     """Hourly: refresh Polymarket and Kalshi for games in the next 8 days, save the snapshots and
     re-score their draft picks. Uses the live caches, so only new trades are fetched."""
@@ -74,6 +85,8 @@ def refresh_polymarket_upcoming(session: Session) -> int:
     now = utcnow()
     n = 0
     for g in session.exec(select(Game).where(Game.kickoff > now, Game.kickoff < now + timedelta(days=8))).all():
+        if _aware(g.kickoff) > now + timedelta(days=MARKET_DAYS_AHEAD.get(g.sport, 8)):
+            continue
         snaps = live.refresh(g, store=True)
         if all(p.get("error") for p in snaps.values()):
             log.warning("markets %s: %s", g.id, "; ".join(p["error"] for p in snaps.values()))
@@ -94,8 +107,8 @@ def run_money(session: Session, game: Game) -> Analysis:
     payload = find_money(
         away=game.away,
         home=game.home,
-        away_name=full_name(game.away),
-        home_name=full_name(game.home),
+        away_name=team_name(game.away, game.sport),
+        home_name=team_name(game.home, game.sport),
         kickoff=_aware(game.kickoff),
     )
     return store_analysis(session, "money", game.id, payload)
@@ -104,14 +117,15 @@ def run_money(session: Session, game: Game) -> Analysis:
 def game_context_text(game: Game) -> str:
     dn = date_number(datetime.fromisoformat(game.local_date).date())
     parts = [
-        f"Game: {full_name(game.away)} at {full_name(game.home)}, {game.local_date} (week {game.week}, {game.season} season)"
+        f"Game: {team_name(game.away, game.sport)} at {team_name(game.home, game.sport)}, {game.local_date} "
+        f"({SPORTS_BY_KEY[game.sport].name}{f', week {game.week}' if game.week else ''}, {game.season} season)"
         + (f", {game.stadium}" if game.stadium else ""),
         f"Date number: {dn.value} ({dn.explain()})",
     ]
     for side in ("away", "home"):
-        ctx = nfl.team_context(game, side)
+        ctx = adapter(game.sport).team_context(game, side)
         players = ", ".join(f"{p.name} ({p.position}, No. {p.jersey})" for p in ctx.key_players if p.jersey is not None)
-        parts.append(f"{full_name(ctx.team)}: record {ctx.record}, streak {ctx.streak_text}; key players: {players or 'n/a'}")
+        parts.append(f"{team_name(ctx.team, game.sport)}: record {ctx.record}, streak {ctx.streak_text}; key players: {players or 'n/a'}")
     parts.append(
         "Find patterns that tie these numbers (date number, jersey numbers, records, this matchup's history, "
         "scores between these teams) to real, checkable facts."
@@ -121,8 +135,8 @@ def game_context_text(game: Game) -> str:
 
 def run_patterns(session: Session, game: Game, *, cutoff: Optional[datetime] = None) -> Analysis:
     payload = find_patterns(
-        f"{full_name(game.away)} at {full_name(game.home)}, {game.local_date}",
-        sport="NFL",
+        f"{team_name(game.away, game.sport)} at {team_name(game.home, game.sport)}, {game.local_date}",
+        sport=SPORTS_BY_KEY[game.sport].name,
         context=game_context_text(game),
         cutoff=cutoff or _aware(game.kickoff),
         max_claims=6,
@@ -181,7 +195,7 @@ def start_scheduler():
 
     sched = BackgroundScheduler(timezone="UTC")
     now = datetime.now(timezone.utc)
-    sched.add_job(_with_session(sync_schedule), "interval", hours=3, next_run_time=now)
+    sched.add_job(_with_session(sync_schedule), "interval", hours=1, next_run_time=now)
     sched.add_job(_with_session(snapshot_odds), "interval", hours=settings.odds_refresh_hours, next_run_time=now + timedelta(seconds=30))
     sched.add_job(_with_session(refresh_polymarket_upcoming), "interval", hours=1, next_run_time=now + timedelta(seconds=45))
     sched.add_job(_with_session(lock_due), "interval", minutes=5, next_run_time=now + timedelta(minutes=1))

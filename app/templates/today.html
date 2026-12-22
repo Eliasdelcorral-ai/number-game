@@ -8,7 +8,7 @@
 </div>
 {% if not sport.enabled %}
   <section class="card"><h2>{{ sport.name }}: coming soon</h2>
-  <p class="muted">NFL is live first. {{ sport.name }} uses the same pick engine and will be added next.</p></section>
+  <p class="muted">NFL and NBA are live. {{ sport.name }} uses the same pick engine and can be added later.</p></section>
 {% elif not sections %}
   <section class="card"><p class="muted">No {{ sport.name }} games in the next week.</p></section>
 {% endif %}

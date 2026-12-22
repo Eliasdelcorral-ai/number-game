@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
-from ..sports.nfl_teams import TEAMS
+from ..sports.base import nickname, teams as sport_teams
 from .markets import FLOW_WINDOW_HOURS, TradeBook, bet_label, normalize
 
 log = logging.getLogger(__name__)
@@ -65,13 +65,14 @@ def _json_list(v: Any) -> list:
     return []
 
 
-def team_for(text: str, teams: tuple[str, str]) -> Optional[str]:
+def team_for(text: str, teams: tuple[str, str], sport: str = "nfl") -> Optional[str]:
     """Map a Polymarket outcome or title fragment to one of the two team codes."""
     t = (text or "").lower()
+    names = sport_teams(sport)
     for code in teams:
-        name = TEAMS.get(code, code)
-        nickname = name.split()[-1].lower()
-        if t == code.lower() or nickname in t or name.lower() in t:
+        name = names.get(code, code)
+        nick = nickname(code, sport).lower()
+        if t == code.lower() or nick in t or name.lower() in t:
             return code
     return None
 
@@ -104,22 +105,22 @@ class GameMarket:
         return None
 
 
-def _slug_guesses(away: str, home: str, local_date: str, kickoff: datetime) -> list[str]:
-    """Polymarket game slugs use the UTC kickoff date, e.g. nfl-hou-phi-2026-12-25 for a 8:15 PM ET game on the 24th."""
+def _slug_guesses(away: str, home: str, local_date: str, kickoff: datetime, sport: str = "nfl") -> list[str]:
+    """Polymarket game slugs are <sport>-<away>-<home>-<date>. NFL uses the UTC kickoff date
+    (nfl-hou-phi-2026-12-25 for 8:15 PM ET on the 24th); NBA uses the local date. Try both."""
     a, h = away.lower(), home.lower()
-    dates = [_aware(kickoff).strftime("%Y-%m-%d")]
-    if local_date not in dates:
-        dates.append(local_date)
-    return [f"nfl-{a}-{h}-{d}" for d in dates]
+    utc = _aware(kickoff).strftime("%Y-%m-%d")
+    dates = [utc, local_date] if sport == "nfl" else [local_date, utc]
+    return [f"{sport}-{a}-{h}-{d}" for d in dict.fromkeys(dates)]
 
 
-def _pick_moneyline(event: dict, teams: tuple[str, str]) -> Optional[GameMarket]:
+def _pick_moneyline(event: dict, teams: tuple[str, str], sport: str = "nfl") -> Optional[GameMarket]:
     best = None
     for m in event.get("markets") or []:
         outcomes = [str(o) for o in _json_list(m.get("outcomes"))]
         if len(outcomes) != 2:
             continue
-        mapping = {o: team_for(o, teams) for o in outcomes}
+        mapping = {o: team_for(o, teams, sport) for o in outcomes}
         if set(mapping.values()) != set(teams):
             continue  # not a "which team wins" market (e.g. Yes/No props, totals)
         q = (m.get("question") or "").lower()
@@ -143,12 +144,14 @@ def _pick_moneyline(event: dict, teams: tuple[str, str]) -> Optional[GameMarket]
     return best
 
 
-def find_game_market(away: str, home: str, local_date: str, kickoff: datetime, get: Getter = http_get) -> Optional[GameMarket]:
+def find_game_market(
+    away: str, home: str, local_date: str, kickoff: datetime, get: Getter = http_get, sport: str = "nfl"
+) -> Optional[GameMarket]:
     teams = (away, home)
-    for slug in _slug_guesses(away, home, local_date, kickoff):
+    for slug in _slug_guesses(away, home, local_date, kickoff, sport):
         event = get(f"{GAMMA}/events/slug/{slug}", {})
         if isinstance(event, dict) and event:
-            found = _pick_moneyline(event, teams)
+            found = _pick_moneyline(event, teams, sport)
             if found:
                 return found
     # Fall back to scanning NFL events around kickoff and matching both team names in the title.
@@ -157,7 +160,7 @@ def find_game_market(away: str, home: str, local_date: str, kickoff: datetime, g
         events = get(
             f"{GAMMA}/events",
             {
-                "tag_slug": "nfl",
+                "tag_slug": sport,
                 "closed": closed,
                 "limit": 500,
                 "end_date_min": (kickoff - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -166,8 +169,8 @@ def find_game_market(away: str, home: str, local_date: str, kickoff: datetime, g
         ) or []
         for ev in events:
             title = (ev.get("title") or "").lower()
-            if all(TEAMS[c].split()[-1].lower() in title for c in teams):
-                found = _pick_moneyline(ev, teams)
+            if all(nickname(c, sport).lower() in title for c in teams):
+                found = _pick_moneyline(ev, teams, sport)
                 if found:
                     return found
     return None
@@ -210,7 +213,7 @@ def fetch_trades(
 
 def _trade_view(t: dict, market: GameMarket) -> Optional[dict]:
     outcome = str(t.get("outcome") or "")
-    team = market.teams.get(outcome) or team_for(outcome, tuple(market.teams.values()))
+    team = market.teams.get(outcome)
     if not team:
         return None
     other = next(c for c in market.teams.values() if c != team)
@@ -258,6 +261,7 @@ def game_snapshot(
     cutoff: Optional[datetime] = None,
     get: Getter = http_get,
     cache: Optional[dict] = None,
+    sport: str = "nfl",
 ) -> dict[str, Any]:
     """Everything the app uses from Polymarket for one game, as of `cutoff` (default: now).
 
@@ -268,7 +272,7 @@ def game_snapshot(
     if cutoff is not None:
         cache = None
     try:
-        market = (cache or {}).get("market") or find_game_market(away, home, local_date, kickoff, get)
+        market = (cache or {}).get("market") or find_game_market(away, home, local_date, kickoff, get, sport)
         if not market:
             out["note"] = "No Polymarket market found for this game."
             return out

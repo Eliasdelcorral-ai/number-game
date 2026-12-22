@@ -5,10 +5,10 @@
 {% block content %}
 <a class="back" href="/?sport={{ game.sport }}">← Today</a>
 <section class="card hero">
-  <h1>{{ game.away|team }} <span class="at">at</span> {{ game.home|team }}</h1>
+  <h1>{{ game.away|team(game.sport) }} <span class="at">at</span> {{ game.home|team(game.sport) }}</h1>
   <p class="muted">
     {% if game.is_final %}Final: {{ game.away }} {{ game.away_score }}, {{ game.home }} {{ game.home_score }} · {% endif %}
-    {{ game.kickoff|et }} · Week {{ game.week }}{% if game.stadium %} · {{ game.stadium }}{% endif %}
+    {{ game.kickoff|et }} {% if game.week %}· Week {{ game.week }}{% endif %}{% if game.stadium %} · {{ game.stadium }}{% endif %}
   </p>
 </section>
 
@@ -30,10 +30,14 @@
       {% endfor %}
     </ul>
   {% endfor %}
+  {% if game.sport == 'nfl' %}
   <p class="small muted">Data: <a href="{{ detail.sources.schedule }}" target="_blank" rel="noopener">nflverse schedules</a>,
     <a href="{{ detail.sources.roster }}" target="_blank" rel="noopener">rosters</a>,
     <a href="{{ detail.sources.weekly }}" target="_blank" rel="noopener">player stats</a>,
     <a href="{{ detail.sources.injuries }}" target="_blank" rel="noopener">injury reports</a>.</p>
+  {% else %}
+  <p class="small muted">Data: {% for label, url in detail.sources.items() %}<a href="{{ url }}" target="_blank" rel="noopener">{{ label }}</a>{{ ', ' if not loop.last else '.' }}{% endfor %}</p>
+  {% endif %}
 </section>
 {% endif %}
 

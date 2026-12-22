@@ -16,8 +16,7 @@ from .db import Analysis, Game, Pick, get_weights, latest_analysis, utcnow
 from .numerology import RULES_VERSION, date_number, record_number, reduce_number, score_team
 from .scoring import PickResult, TeamInputs, score_game
 from .sources import markets, odds_api
-from .sports import nfl
-from .sports.nfl_teams import full_name
+from .sports.base import adapter, team_name
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +65,8 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
     gdate = date.fromisoformat(game.local_date)
     dn = date_number(gdate)
 
-    ctxs = {side: nfl.team_context(game, side) for side in ("away", "home")}
+    sport = adapter(game.sport)
+    ctxs = {side: sport.team_context(game, side) for side in ("away", "home")}
     num = {side: score_team(ctxs[side].numbers(), gdate) for side in ctxs}
     lines = odds_api.line_view(session, game, as_of)
     money_payload = money_payload_as_of(session, game, as_of) if use_money else None
@@ -115,7 +115,7 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
             numerology_lines=num[side].lines,
             win_prob=win_prob[t] if win_prob else None,
             form=ctx.last5,
-            injury_load=nfl.injury_load(ctx),
+            injury_load=sport.injury_load(ctx),
             injury_notes=[f"{i.name} ({i.position}) {i.status}" for i in ctx.injuries if i.key_player or i.status == "Out"][:6],
             money_pct=split[t][0] if split else None,
             ticket_pct=split[t][1] if split else None,
@@ -128,7 +128,7 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
     matchup = {}
     for side, ctx in ctxs.items():
         matchup[ctx.team] = {
-            "name": full_name(ctx.team),
+            "name": team_name(ctx.team, game.sport),
             "side": side,
             "record": ctx.record,
             "record_number": record_number(ctx.wins, ctx.losses, ctx.ties).explain()
@@ -172,7 +172,8 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
             "part_notes": result.part_notes,
         },
         "favorite": favorite,
-        "sources": nfl.SOURCE_PAGES,
+        "sources": sport.SOURCE_PAGES,
+        "sport": game.sport,
         "disclaimer": DISCLAIMER,
     }
 

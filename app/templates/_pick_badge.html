@@ -4,7 +4,7 @@
   {% set s = d.result.scores %}
   <div class="pick-line">
     <span class="pick-label">Pick</span>
-    <strong class="pick-team">{{ pick.winner|team }}</strong>
+    <strong class="pick-team">{{ pick.winner|team(game.sport) }}</strong>
     {% if pick.low_confidence %}<span class="chip warn">Low confidence</span>{% endif %}
     {% if pick.tiebreak %}<span class="chip">Tiebreak: favorite</span>{% endif %}
     {% if pick.locked %}<span class="chip lock">Locked</span>{% elif game.kickoff and not started %}<span class="chip muted">Draft</span>{% endif %}

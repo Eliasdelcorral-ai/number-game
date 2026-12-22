@@ -19,7 +19,7 @@
   <details>
     <summary>Score details</summary>
     {% for team in [game.away, game.home] %}
-      <h4>{{ team|team }}</h4>
+      <h4>{{ team|team(game.sport) }}</h4>
       {% for part in ['numerology', 'money', 'strength'] %}
         <p class="sub">{{ part|capitalize }}</p>
         <ul class="small">{% for n in r.part_notes[team][part] %}<li>{{ n }}</li>{% endfor %}</ul>

@@ -81,22 +81,24 @@ def snapshot_odds(session: Session) -> Optional[dict]:
     return odds_api.snapshot_odds(session, "nfl")
 
 
-def refresh_polymarket(session: Session, game: Game, *, cutoff: Optional[datetime] = None) -> Analysis:
-    payload = polymarket.game_snapshot(game.away, game.home, game.local_date, _aware(game.kickoff), cutoff=cutoff, sport=game.sport)
+def refresh_polymarket(session: Session, game: Game, *, cutoff: Optional[datetime] = None, max_pages: Optional[int] = None) -> Analysis:
+    payload = polymarket.game_snapshot(game.away, game.home, game.local_date, _aware(game.kickoff), cutoff=cutoff, sport=game.sport, max_pages=max_pages)
     return store_analysis(session, "polymarket", game.id, payload)
 
 
-def refresh_kalshi(session: Session, game: Game, *, cutoff: Optional[datetime] = None) -> Analysis:
-    payload = kalshi.game_snapshot(game.away, game.home, game.local_date, _aware(game.kickoff), cutoff=cutoff, sport=game.sport)
+def refresh_kalshi(session: Session, game: Game, *, cutoff: Optional[datetime] = None, max_pages: Optional[int] = None) -> Analysis:
+    payload = kalshi.game_snapshot(game.away, game.home, game.local_date, _aware(game.kickoff), cutoff=cutoff, sport=game.sport, max_pages=max_pages)
     return store_analysis(session, "kalshi", game.id, payload)
 
 
-def refresh_markets(session: Session, game: Game, *, cutoff: Optional[datetime] = None) -> dict[str, dict]:
+def refresh_markets(
+    session: Session, game: Game, *, cutoff: Optional[datetime] = None, max_pages: Optional[int] = None
+) -> dict[str, dict]:
     """Polymarket and Kalshi for one game. A failure on one doesn't stop the other."""
     out = {}
     for name, fn in (("polymarket", refresh_polymarket), ("kalshi", refresh_kalshi)):
         try:
-            out[name] = fn(session, game, cutoff=cutoff).payload
+            out[name] = fn(session, game, cutoff=cutoff, max_pages=max_pages).payload
         except Exception as exc:  # noqa: BLE001 - keep the other market going
             log.exception("%s refresh failed for %s", name, game.id)
             out[name] = {"found": False, "error": str(exc)}

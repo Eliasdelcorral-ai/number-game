@@ -187,6 +187,7 @@ def fetch_trades(
     get: Getter = http_get,
     window_hours: float = FLOW_WINDOW_HOURS,
     stop_before: Optional[float] = None,
+    max_pages: int = MAX_TRADE_PAGES,
 ) -> tuple[list[dict], bool]:
     """Trades in the `window_hours` before `cutoff` (default now). The API has no time filter and
     returns newest first, so page back until the window start (or `stop_before`, for a live
@@ -197,7 +198,7 @@ def fetch_trades(
     out: list[dict] = []
     complete = False
     params: dict[str, Any] = {"condition_id": condition_id, "limit": 1000}
-    for _ in range(MAX_TRADE_PAGES):
+    for _ in range(max_pages):
         resp = get(f"{DATA}/v2/trades", params) or {}
         rows = resp.get("data") or []
         out.extend(rows)
@@ -262,6 +263,7 @@ def game_snapshot(
     get: Getter = http_get,
     cache: Optional[dict] = None,
     sport: str = "nfl",
+    max_pages: Optional[int] = None,
 ) -> dict[str, Any]:
     """Everything the app uses from Polymarket for one game, as of `cutoff` (default: now).
 
@@ -300,7 +302,7 @@ def game_snapshot(
         start = end - FLOW_WINDOW_HOURS * 3600
         book: TradeBook = (cache or {}).get("book") or TradeBook()
         stop_before = (book.newest - 60) if book.newest else None
-        trades, complete = fetch_trades(market.condition_id, cutoff, get, stop_before=stop_before)
+        trades, complete = fetch_trades(market.condition_id, cutoff, get, stop_before=stop_before, max_pages=max_pages or MAX_TRADE_PAGES)
         for t in sorted(trades, key=lambda t: float(t.get("timestamp") or 0)):
             if (v := _trade_view(t, market)) and start <= v["timestamp"] < end:
                 book.add(v)

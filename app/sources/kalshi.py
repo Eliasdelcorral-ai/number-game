@@ -190,6 +190,7 @@ def game_snapshot(
     get: Getter = http_get,
     cache: Optional[dict] = None,
     sport: str = "nfl",
+    max_pages: Optional[int] = None,
 ) -> dict[str, Any]:
     """Everything the app uses from Kalshi for one game, as of `cutoff` (default: now).
 
@@ -222,7 +223,7 @@ def game_snapshot(
         newest = (cache or {}).setdefault("newest", {}) if cache is not None else {}
         for team, m in ev["markets"].items():
             since = max(start_ts, newest[team] - 60) if newest.get(team) else start_ts
-            rows, ok = fetch_trades(m["ticker"], since, end_ts, get)
+            rows, ok = fetch_trades(m["ticker"], since, end_ts, get, max_pages or MAX_TRADE_PAGES)
             book.complete = book.complete and ok
             for r in sorted(rows, key=_ts):
                 v = trade_view(r, team, teams[team])

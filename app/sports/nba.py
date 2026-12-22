@@ -8,7 +8,7 @@
 
 Season leaders and the injury report only exist "as of now", so the sync saves them per team
 whenever they change. A pick then uses the last copy saved before tip-off. A backtest of a game
-from before the app started saving falls back to the earliest copy, and says so.
+from before the app started saving gets no leaders or injuries, so nothing from later leaks in.
 """
 
 from __future__ import annotations
@@ -320,15 +320,17 @@ def team_context(game: Game, side: str) -> TeamContext:
             run += 1
         ctx.streak = run if seq[-1] == "W" else -run
 
-    leaders, saved_at, before = _saved_as_of("nba_leaders", team, kickoff)
+    # Only leaders saved before tip-off count. A copy saved later knows games played after this
+    # one, so a past game the app never saw gets no jersey numbers rather than borrowed ones.
+    leaders, _, before = _saved_as_of("nba_leaders", team, kickoff)
+    if not before:
+        leaders = None
     seen = set()
     for p in (leaders or {}).get("leaders", []):
         if p["name"] in seen:
             continue
         seen.add(p["name"])
         note = f"team leader in {p['stat']} ({p['value']})"
-        if saved_at and not before:
-            note += f"; leaders as of {saved_at:%b %-d}, after this game"
         ctx.key_players.append(KeyPlayer(p["name"], p.get("position", ""), p.get("jersey"), note))
         if len(ctx.key_players) == 3:
             break

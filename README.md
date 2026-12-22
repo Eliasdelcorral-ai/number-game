@@ -1,7 +1,7 @@
 # Number Game
 
 A mobile-friendly web app where a Claude-powered agent studies numerology in sports and makes **entertainment** picks.
-NFL is live; NBA, MLB, NHL, soccer, college football and basketball, UFC, golf, tennis and NASCAR plug into the same engine next.
+NFL and NBA are live; MLB, NHL, soccer, college football and basketball, UFC, golf, tennis and NASCAR can plug into the same engine later.
 
 > For entertainment. Numerology does not predict outcomes. Adults 21+ only. The app never places bets or handles money.
 > Gambling problem? Call 1-800-GAMBLER.

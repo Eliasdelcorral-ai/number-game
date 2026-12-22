@@ -1,0 +1,58 @@
+{# expects: game, mk (combined markets), pm, ks, lv (live snapshot or none), live_on, started, market_from #}
+<h2>Big money · Polymarket + Kalshi</h2>
+{% if live_on %}
+  <p class="live-line"><span class="dot{{ ' busy' if lv and lv.refreshing }}"></span> Live
+    {% if lv and lv.updated %}· updated {{ lv.updated|clock }}{% endif %}
+    {% if lv and not lv.ready %}· loading trades, the first load of a busy game can take a few minutes…{% endif %}</p>
+  {% if started %}<p class="small muted">The game has started. New trades still show here, but the pick was locked before kickoff and doesn't change.</p>
+  {% elif market_from == 'live' %}<p class="small muted">The draft pick is re-scored with this data every 5 minutes until it locks.</p>{% endif %}
+{% elif market_from == 'pick' and mk and mk.cutoff %}
+  <p class="small muted">As of the lock: trades before {{ mk.cutoff|et }}.</p>
+{% endif %}
+
+{% if mk and mk.found %}
+  <table class="scores">
+    <thead><tr><th></th><th>{{ game.away }}</th><th>{{ game.home }}</th></tr></thead>
+    <tbody>
+      {% for name, s in [('Polymarket', pm), ('Kalshi', ks)] %}{% if s and s.found and s.prob %}
+      <tr><td>Win chance · {{ name }}</td><td>{{ s.prob[game.away]|pct }}</td><td>{{ s.prob[game.home]|pct }}</td></tr>
+      {% endif %}{% endfor %}
+      {% if mk.move %}<tr><td>Moved since open</td><td>{{ '%+.1f'|format(mk.move[game.away]*100) }}</td><td>{{ '%+.1f'|format(mk.move[game.home]*100) }}</td></tr>{% endif %}
+      {% if mk.flow %}
+      <tr><td>Money</td><td>{{ mk.flow[game.away].money_pct|round|int }}%</td><td>{{ mk.flow[game.home].money_pct|round|int }}%</td></tr>
+      <tr><td>Trades</td><td>{{ mk.flow[game.away].ticket_pct|round|int }}%</td><td>{{ mk.flow[game.home].ticket_pct|round|int }}%</td></tr>
+      <tr><td>Dollars</td><td>${{ '{:,.0f}'.format(mk.flow[game.away].usd) }}</td><td>${{ '{:,.0f}'.format(mk.flow[game.home].usd) }}</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+  {% if mk.flow %}
+  <p class="small muted">{{ '{:,}'.format(mk.trades_counted) }} trades (${{ '{:,.0f}'.format(mk.cash_total or 0) }}) in the {{ mk.flow_window_hours or 72 }} hours before {{ 'the lock' if mk.cutoff else 'now' }}{% if mk.flow_complete == false %}, newest trades only{% endif %}:
+    {% for name, s in [('Polymarket', pm), ('Kalshi', ks)] %}{% if s and s.found %}<a href="{{ s.url }}" target="_blank" rel="noopener">{{ name }}</a> ${{ '{:,.0f}'.format(s.cash_total or 0) }}{{ ' · ' if not loop.last }}{% endif %}{% endfor %}.
+    When the money share is bigger than the trade share, bigger bettors lean that way.{% if (mk.cash_total or 0) < 25000 %} Small market: under $25,000 traded, so it counts for less in the pick.{% endif %}</p>
+  {% endif %}
+
+  <h3>Biggest trades</h3>
+  {% if mk.big_trades %}
+    <ul class="claims">
+    {% for b in mk.big_trades[:10] %}{% include "_trade.html" %}{% endfor %}
+    </ul>
+  {% else %}<p class="muted">No trades of $10,000 or more yet.</p>{% endif %}
+  {% if not mk.whales %}<p>No whale ($5M+) or big ($1M+) bets on Polymarket or Kalshi.</p>{% endif %}
+
+  {% if live_on and mk.latest_trades %}
+  <h3>Latest trades <span class="muted small">($100+)</span></h3>
+  <ul class="claims feed">
+    {% for b in mk.latest_trades[:12] %}{% set feed = true %}{% include "_trade.html" %}{% endfor %}
+  </ul>
+  {% endif %}
+
+  <p class="small muted">{% if mk.fetched_at %}Data from {{ mk.fetched_at|et }}. {% endif %}Trades are public records. Polymarket shows who traded; Kalshi doesn't.</p>
+{% endif %}
+
+{% for name, s in [('Polymarket', pm), ('Kalshi', ks)] %}
+  {% if s and s.error %}<p class="error small">Couldn't reach {{ name }}: {{ s.error }}</p>
+  {% elif s and not s.found and s.note %}<p class="small muted">{{ s.note }}</p>{% endif %}
+{% endfor %}
+{% if not (mk and mk.found) and not (pm or ks) %}
+  <p class="muted">{% if live_on %}Checking Polymarket and Kalshi…{% else %}Polymarket and Kalshi weren't checked for this game.{% endif %}</p>
+{% endif %}

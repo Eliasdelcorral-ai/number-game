@@ -1,0 +1,12 @@
+{# one trade: b; feed=true shows the time first #}
+{% set src = b.source or 'Polymarket' %}
+<li class="verified">
+  {% if feed %}<span class="muted">{{ b.timestamp|clock }}</span> {% endif %}
+  {% if b.label %}<span class="chip {{ 'whale' if b.label == 'whale bet' else 'big' }}">{{ b.label|capitalize }}</span> {% endif %}
+  <strong>${{ '{:,.0f}'.format(b.usd) }}</strong> on {{ b.team }}
+  <span class="muted">· {{ src }} ·
+  {% if src == 'Kalshi' %}{{ b.outcome }} {{ 'No' if b.side == 'BUY NO' else 'Yes' }} at {{ (b.price*100)|round|int }}¢ · anonymous{% if b.block_trade %} · block trade{% endif %}
+  {% else %}{{ 'bought' if b.side == 'BUY' else 'sold' }} {{ b.outcome }} at {{ (b.price*100)|round|int }}¢ ·
+    {% if b.profile_url %}<a href="{{ b.profile_url }}" target="_blank" rel="noopener nofollow">{{ b.trader }}</a>{% else %}{{ b.trader }}{% endif %}{% endif %}</span>
+  <a class="src ok" href="{{ b.source_url }}" target="_blank" rel="noopener nofollow">✓ trade</a>
+</li>

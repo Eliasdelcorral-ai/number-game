@@ -1,6 +1,6 @@
 """Background jobs: schedule sync, odds snapshots, pick locking, grading. Also callable by hand:
 
-    python -m app.jobs sync | odds | polymarket | lock | grade
+    python -m app.jobs sync | odds | markets | lock | grade
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from .config import settings
 from .db import Analysis, Game, engine, init_db, latest_analysis, utcnow
 from .numerology import date_number
 from .picks import PickClosed, due_for_lock, grade_picks, lock_pick
-from .sources import odds_api, polymarket
+from .sources import kalshi, odds_api, polymarket
 from .sports import nfl
 from .sports.nfl_teams import full_name
 
@@ -49,21 +49,35 @@ def refresh_polymarket(session: Session, game: Game, *, cutoff: Optional[datetim
     return store_analysis(session, "polymarket", game.id, payload)
 
 
+def refresh_kalshi(session: Session, game: Game, *, cutoff: Optional[datetime] = None) -> Analysis:
+    payload = kalshi.game_snapshot(game.away, game.home, game.local_date, _aware(game.kickoff), cutoff=cutoff)
+    return store_analysis(session, "kalshi", game.id, payload)
+
+
+def refresh_markets(session: Session, game: Game, *, cutoff: Optional[datetime] = None) -> dict[str, dict]:
+    """Polymarket and Kalshi for one game. A failure on one doesn't stop the other."""
+    out = {}
+    for name, fn in (("polymarket", refresh_polymarket), ("kalshi", refresh_kalshi)):
+        try:
+            out[name] = fn(session, game, cutoff=cutoff).payload
+        except Exception as exc:  # noqa: BLE001 - keep the other market going
+            log.exception("%s refresh failed for %s", name, game.id)
+            out[name] = {"found": False, "error": str(exc)}
+    return out
+
+
 def refresh_polymarket_upcoming(session: Session) -> int:
-    """Hourly: refresh Polymarket for games in the next 8 days, then refresh their draft picks."""
-    from .picks import upsert_pick
+    """Hourly: refresh Polymarket and Kalshi for games in the next 8 days, save the snapshots and
+    re-score their draft picks. Uses the live caches, so only new trades are fetched."""
+    from . import live
 
     now = utcnow()
     n = 0
-    for g in session.exec(select(Game).where(Game.kickoff > now, Game.kickoff < now + timedelta(days=8))):
-        row = refresh_polymarket(session, g)
-        if row.payload.get("error"):
-            log.warning("polymarket %s: %s", g.id, row.payload["error"])
+    for g in session.exec(select(Game).where(Game.kickoff > now, Game.kickoff < now + timedelta(days=8))).all():
+        snaps = live.refresh(g, store=True)
+        if all(p.get("error") for p in snaps.values()):
+            log.warning("markets %s: %s", g.id, "; ".join(p["error"] for p in snaps.values()))
             continue
-        try:
-            upsert_pick(session, g)
-        except PickClosed:
-            pass
         n += 1
     return n
 
@@ -127,9 +141,11 @@ def lock_due(session: Session) -> int:
                 except Exception:  # never let research failure block a lock
                     log.exception("money research failed for %s", game.id)
         try:
-            refresh_polymarket(session, game)
+            from . import live
+
+            live.refresh(game, store=True)  # incremental: the hourly job already holds older trades
         except Exception:
-            log.exception("polymarket refresh failed before lock")
+            log.exception("market refresh failed before lock")
         if settings.has_odds:
             try:
                 snapshot_odds(session)
@@ -177,7 +193,7 @@ def start_scheduler():
 def main(argv: list[str]) -> None:
     logging.basicConfig(level=logging.INFO)
     init_db()
-    jobs = {"sync": sync_schedule, "odds": snapshot_odds, "polymarket": refresh_polymarket_upcoming, "lock": lock_due, "grade": grade}
+    jobs = {"sync": sync_schedule, "odds": snapshot_odds, "polymarket": refresh_polymarket_upcoming, "markets": refresh_polymarket_upcoming, "lock": lock_due, "grade": grade}
     if len(argv) != 1 or argv[0] not in jobs:
         print(f"usage: python -m app.jobs {{{'|'.join(jobs)}}}")
         sys.exit(2)

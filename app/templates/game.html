@@ -13,45 +13,8 @@
 </section>
 
 {% if detail %}
-{% set r = detail.result %}
 <section class="card" id="pick">
-  <h2>The pick</h2>
-  {% include "_pick_badge.html" %}
-  <table class="scores">
-    <thead><tr><th></th><th>{{ game.away }}</th><th>{{ game.home }}</th><th class="muted">max</th></tr></thead>
-    <tbody>
-      {% for part in ['numerology', 'money', 'strength'] %}
-      <tr><td>{{ part|capitalize }}</td>
-        <td class="{{ 'lead' if r.scores[game.away][part] > r.scores[game.home][part] }}">{{ r.scores[game.away][part] }}</td>
-        <td class="{{ 'lead' if r.scores[game.home][part] > r.scores[game.away][part] }}">{{ r.scores[game.home][part] }}</td>
-        <td class="muted">{{ detail.weights[part] }}</td></tr>
-      {% endfor %}
-      <tr class="total"><td>Total</td><td>{{ r.scores[game.away].total }}</td><td>{{ r.scores[game.home].total }}</td><td class="muted">100</td></tr>
-    </tbody>
-  </table>
-  <h3>Why</h3>
-  <ul class="reasons">{% for x in r.reasons %}<li>{{ x }}</li>{% endfor %}</ul>
-  <details>
-    <summary>Score details</summary>
-    {% for team in [game.away, game.home] %}
-      <h4>{{ team|team }}</h4>
-      {% for part in ['numerology', 'money', 'strength'] %}
-        <p class="sub">{{ part|capitalize }}</p>
-        <ul class="small">{% for n in r.part_notes[team][part] %}<li>{{ n }}</li>{% endfor %}</ul>
-      {% endfor %}
-    {% endfor %}
-    <p class="small muted">Rules v{{ detail.rules_version }} · weights {{ detail.weights.numerology }}/{{ detail.weights.money }}/{{ detail.weights.strength }} · inputs as of {{ detail.as_of|et }}</p>
-    {% if detail.money.note %}<p class="small muted">{{ detail.money.note }}</p>{% endif %}
-  </details>
-  <p class="meta">
-    {% if pick.locked %}Locked {{ pick.locked_at|et }}{% if pick.backtest %} (backtest, kept out of the live record){% endif %}.
-    {% elif not started %}Draft. It locks automatically 15 minutes before kickoff.
-    {% else %}This pick was never locked, so it is not graded.{% endif %}
-  </p>
-  {% if not pick.locked and not started %}
-  <form method="post" action="/game/{{ game.id }}/lock"><button class="btn">Lock this pick now</button></form>
-  {% endif %}
-  <p class="disclaimer">{{ DISCLAIMER }}</p>
+  {% include "_pick_section.html" %}
 </section>
 
 <section class="card" id="numbers">
@@ -94,46 +57,7 @@
 </section>
 
 <section class="card" id="bigmoney">
-  <h2>Big money · Polymarket</h2>
-  {% set pm = detail.polymarket if detail else none %}
-  {% if pm and pm.found %}
-    <p class="small muted"><a href="{{ pm.url }}" target="_blank" rel="noopener">{{ pm.title }}</a> · volume ${{ '{:,.0f}'.format(pm.volume or 0) }}
-      {% if pm.cutoff %} · trades before {{ pm.cutoff|et }}{% endif %}</p>
-    {% if pm.flow %}
-    <table class="scores">
-      <thead><tr><th></th><th>{{ game.away }}</th><th>{{ game.home }}</th></tr></thead>
-      <tbody>
-        {% if pm.prob %}<tr><td>Win chance</td><td>{{ pm.prob[game.away]|pct }}</td><td>{{ pm.prob[game.home]|pct }}</td></tr>{% endif %}
-        {% if pm.move %}<tr><td>Moved since open</td><td>{{ '%+.1f'|format(pm.move[game.away]*100) }}</td><td>{{ '%+.1f'|format(pm.move[game.home]*100) }}</td></tr>{% endif %}
-        <tr><td>Money</td><td>{{ pm.flow[game.away].money_pct|round|int }}%</td><td>{{ pm.flow[game.home].money_pct|round|int }}%</td></tr>
-        <tr><td>Trades</td><td>{{ pm.flow[game.away].ticket_pct|round|int }}%</td><td>{{ pm.flow[game.home].ticket_pct|round|int }}%</td></tr>
-        <tr><td>Dollars</td><td>${{ '{:,.0f}'.format(pm.flow[game.away].usd) }}</td><td>${{ '{:,.0f}'.format(pm.flow[game.home].usd) }}</td></tr>
-      </tbody>
-    </table>
-    <p class="small muted">Based on {{ pm.trades_counted }} trades (${{ '{:,.0f}'.format(pm.cash_total or 0) }}) in the {{ pm.flow_window_hours or 72 }} hours before {{ 'the lock' if pm.cutoff else 'now' }}{% if pm.flow_complete == false %}, newest trades only{% endif %}.
-      When the money share is bigger than the trade share, bigger bettors lean that way.{% if (pm.cash_total or 0) < 25000 %} Small market: under $25,000 traded, so it counts for less in the pick.{% endif %}</p>
-    {% endif %}
-    <h3>Biggest trades</h3>
-    {% if pm.big_trades %}
-      <ul class="claims">
-      {% for b in pm.big_trades[:10] %}
-        <li class="verified">{% if b.label %}<span class="chip {{ 'whale' if b.label == 'whale bet' else 'big' }}">{{ b.label|capitalize }}</span> {% endif %}
-          <strong>${{ '{:,.0f}'.format(b.usd) }}</strong> on {{ b.team }}
-          <span class="muted">· {{ 'bought' if b.side == 'BUY' else 'sold' }} {{ b.outcome }} at {{ (b.price*100)|round|int }}¢ ·
-          {% if b.profile_url %}<a href="{{ b.profile_url }}" target="_blank" rel="noopener nofollow">{{ b.trader }}</a>{% else %}{{ b.trader }}{% endif %}</span>
-          <a class="src ok" href="{{ b.source_url }}" target="_blank" rel="noopener nofollow">✓ trade</a></li>
-      {% endfor %}
-      </ul>
-    {% else %}<p class="muted">No trades of $10,000 or more yet.</p>{% endif %}
-    {% if not pm.whales %}<p>No whale ($5M+) or big ($1M+) bets on Polymarket.</p>{% endif %}
-    <p class="small muted">Updated {{ pm.fetched_at|et }}. Trades are public records on Polymarket.</p>
-  {% elif pm and pm.error %}
-    <p class="error">Couldn't reach Polymarket: {{ pm.error }}</p>
-  {% elif pm %}
-    <p class="muted">{{ pm.note or 'No Polymarket market for this game.' }}</p>
-  {% else %}
-    <p class="muted">Polymarket hasn't been checked for this game yet. It refreshes every hour.</p>
-  {% endif %}
+  {% include "_bigmoney.html" %}
 </section>
 
 <section class="card" id="money">
@@ -203,5 +127,37 @@
     {% else %}<span class="muted">nobody listed Out, Doubtful or Questionable</span>{% endif %}</p>
   {% endfor %}
 </section>
+{% endif %}
+
+{% if live_on %}
+<script>
+(function () {
+  var url = "/game/{{ game.id }}/live", busy = false, timer;
+  function swap(id, html) {
+    var el = document.getElementById(id);
+    if (!el || !html || el.dataset.html === html) return;
+    var det = el.querySelector("details"), open = det && det.open;
+    el.innerHTML = html; el.dataset.html = html;
+    if (open && el.querySelector("details")) el.querySelector("details").open = true;
+  }
+  function tick() {
+    if (document.hidden || busy) return;
+    busy = true;
+    fetch(url, { headers: { Accept: "application/json" }, credentials: "same-origin" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d) return;
+        swap("bigmoney", d.bigmoney);
+        swap("pick", d.pick);
+        if (!d.live) clearInterval(timer);
+      })
+      .catch(function () {})
+      .then(function () { busy = false; });
+  }
+  timer = setInterval(tick, {{ live_seconds * 1000 }});
+  setTimeout(tick, 1500);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) tick(); });
+})();
+</script>
 {% endif %}
 {% endblock %}

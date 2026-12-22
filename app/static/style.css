@@ -124,3 +124,10 @@ input, select { background: #0f1317; color: var(--text); border: 1px solid var(-
   .explore-form input { flex: 3 1 auto; }
   .gate-buttons { grid-template-columns: 1fr 1fr; }
 }
+
+.live-line { display: flex; align-items: center; gap: 6px; font-size: .85rem; color: var(--muted); margin: 0 0 8px; flex-wrap: wrap; }
+.live-line .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 0 0 rgba(239,68,68,.6); animation: pulse 2s infinite; }
+.live-line .dot.busy { background: var(--warn); }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(239,68,68,.6); } 70% { box-shadow: 0 0 0 8px rgba(239,68,68,0); } 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0); } }
+@media (prefers-reduced-motion: reduce) { .live-line .dot { animation: none; } }
+.feed li { font-size: .9rem; }

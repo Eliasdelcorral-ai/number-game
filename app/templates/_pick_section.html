@@ -1,0 +1,39 @@
+{# expects: game, pick, detail, started #}
+{% set r = detail.result %}
+  <h2>The pick</h2>
+  {% include "_pick_badge.html" %}
+  <table class="scores">
+    <thead><tr><th></th><th>{{ game.away }}</th><th>{{ game.home }}</th><th class="muted">max</th></tr></thead>
+    <tbody>
+      {% for part in ['numerology', 'money', 'strength'] %}
+      <tr><td>{{ part|capitalize }}</td>
+        <td class="{{ 'lead' if r.scores[game.away][part] > r.scores[game.home][part] }}">{{ r.scores[game.away][part] }}</td>
+        <td class="{{ 'lead' if r.scores[game.home][part] > r.scores[game.away][part] }}">{{ r.scores[game.home][part] }}</td>
+        <td class="muted">{{ detail.weights[part] }}</td></tr>
+      {% endfor %}
+      <tr class="total"><td>Total</td><td>{{ r.scores[game.away].total }}</td><td>{{ r.scores[game.home].total }}</td><td class="muted">100</td></tr>
+    </tbody>
+  </table>
+  <h3>Why</h3>
+  <ul class="reasons">{% for x in r.reasons %}<li>{{ x }}</li>{% endfor %}</ul>
+  <details>
+    <summary>Score details</summary>
+    {% for team in [game.away, game.home] %}
+      <h4>{{ team|team }}</h4>
+      {% for part in ['numerology', 'money', 'strength'] %}
+        <p class="sub">{{ part|capitalize }}</p>
+        <ul class="small">{% for n in r.part_notes[team][part] %}<li>{{ n }}</li>{% endfor %}</ul>
+      {% endfor %}
+    {% endfor %}
+    <p class="small muted">Rules v{{ detail.rules_version }} · weights {{ detail.weights.numerology }}/{{ detail.weights.money }}/{{ detail.weights.strength }} · inputs as of {{ detail.as_of|et }}</p>
+    {% if detail.money.note %}<p class="small muted">{{ detail.money.note }}</p>{% endif %}
+  </details>
+  <p class="meta">
+    {% if pick.locked %}Locked {{ pick.locked_at|et }}{% if pick.backtest %} (backtest, kept out of the live record){% endif %}.
+    {% elif not started %}Draft. It locks automatically 15 minutes before kickoff.
+    {% else %}This pick was never locked, so it is not graded.{% endif %}
+  </p>
+  {% if not pick.locked and not started %}
+  <form method="post" action="/game/{{ game.id }}/lock"><button class="btn">Lock this pick now</button></form>
+  {% endif %}
+  <p class="disclaimer">{{ DISCLAIMER }}</p>

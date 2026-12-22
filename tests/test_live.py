@@ -1,0 +1,53 @@
+"""The live game-page endpoint and when a game counts as live (no network)."""
+
+from datetime import datetime, timedelta, timezone
+
+from fastapi.testclient import TestClient
+from sqlmodel import Session
+
+from app import live, main
+from app.db import Game, engine, init_db
+
+NOW = datetime(2026, 12, 22, 3, 0, tzinfo=timezone.utc)
+
+
+def game(kickoff, final=False):
+    return Game(id="2026_16_HOU_PHI", sport="nfl", season=2026, week=16, kickoff=kickoff, local_date="2026-12-24",
+                away="HOU", home="PHI", away_score=20 if final else None, home_score=17 if final else None)
+
+
+def test_is_live_window():
+    assert live.is_live(game(NOW + timedelta(days=2)), NOW)
+    assert live.is_live(game(NOW - timedelta(hours=2)), NOW)  # in progress
+    assert not live.is_live(game(NOW + timedelta(days=9)), NOW)
+    assert not live.is_live(game(NOW - timedelta(hours=6)), NOW)
+    assert not live.is_live(game(NOW - timedelta(hours=2), final=True), NOW)
+
+
+def test_live_endpoint_renders_trades(monkeypatch):
+    init_db()
+    with Session(engine) as s:
+        s.merge(game(datetime.now(timezone.utc) + timedelta(days=2)))
+        s.commit()
+    trade = {"source": "Kalshi", "team": "HOU", "outcome": "PHI", "side": "BUY NO", "usd": 25_000.0, "price": 0.75,
+             "timestamp": int(datetime.now(timezone.utc).timestamp()), "trader": "anonymous", "profile_url": "",
+             "source_url": "https://api.elections.kalshi.com/trade-api/v2/markets/trades?ticker=X", "label": "", "block_trade": True}
+    pm = {"found": True, "source": "Polymarket", "url": "https://polymarket.com/event/x", "prob": {"HOU": 0.74, "PHI": 0.26}, "cash_total": 100}
+    ks = {"found": True, "source": "Kalshi", "url": "https://api.elections.kalshi.com/x", "prob": {"HOU": 0.75, "PHI": 0.25},
+          "cash_total": 30_000, "flow": {"HOU": {"usd": 25_000, "trades": 1}, "PHI": {"usd": 5_000, "trades": 4}},
+          "big_trades": [trade], "whales": [], "latest_trades": [trade]}
+    from app.sources.markets import combine
+
+    fake = {"ready": True, "refreshing": False, "updated": datetime.now(timezone.utc), "polymarket": pm, "kalshi": ks,
+            "markets": combine({"Polymarket": pm, "Kalshi": ks}, "HOU", "PHI")}
+    monkeypatch.setattr(live, "snapshot", lambda g: fake)
+    monkeypatch.setattr(main, "_pick_for", lambda s, g: None)
+    c = TestClient(main.app, cookies={main.AGE_COOKIE: "1"})
+    d = c.get("/game/2026_16_HOU_PHI/live").json()
+    assert d["live"] is True and d["pick"] is None
+    html = d["bigmoney"]
+    assert "Win chance · Kalshi" in html and "Win chance · Polymarket" in html
+    assert "$25,000" in html and "PHI No at 75¢" in html and "block trade" in html
+    assert "Latest trades" in html and "Live" in html
+    page = c.get("/game/2026_16_HOU_PHI")
+    assert page.status_code == 200 and "/game/2026_16_HOU_PHI/live" in page.text

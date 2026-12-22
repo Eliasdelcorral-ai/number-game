@@ -10,16 +10,17 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlmodel import Session, select
 
-from . import jobs
+from . import jobs, live
 from .agent.client import AgentUnavailable
 from .config import DEFAULT_WEIGHTS, DISCLAIMER, HELPLINE_TEXT, HELPLINE_URL, ROOT, settings
 from .db import Analysis, Game, engine, get_session, get_weights, init_db, latest_analysis, set_weights, utcnow
 from .picks import PickClosed, get_pick, lock_pick, record_summary, upsert_pick
+from .sources import markets
 from .sports.base import SPORTS, SPORTS_BY_KEY
 from .sports.nfl_teams import full_name
 
@@ -87,7 +88,18 @@ def fmt_pct(v: Optional[float], digits: int = 0) -> str:
     return "–" if v is None else f"{v * 100:.{digits}f}%"
 
 
-templates.env.filters.update(et=fmt_et, odds=fmt_odds, spread=fmt_spread, pct=fmt_pct, team=full_name)
+def fmt_clock(v: Any) -> str:
+    """A trade time: unix seconds or a datetime, as e.g. 8:14:03 PM (with the day if not today)."""
+    if v is None or v == "":
+        return ""
+    dt = datetime.fromtimestamp(float(v), timezone.utc) if isinstance(v, (int, float)) else _aware(v)
+    local = dt.astimezone(ET)
+    if local.date() == datetime.now(ET).date():
+        return local.strftime("%-I:%M:%S %p")
+    return local.strftime("%a %-I:%M %p")
+
+
+templates.env.filters.update(et=fmt_et, odds=fmt_odds, spread=fmt_spread, pct=fmt_pct, team=full_name, clock=fmt_clock)
 templates.env.globals.update(
     DISCLAIMER=DISCLAIMER,
     HELPLINE_TEXT=HELPLINE_TEXT,
@@ -215,6 +227,42 @@ def today(request: Request, sport: str = "nfl", session: Session = Depends(get_s
 # ---------------------------------------------------------------------------
 
 
+def _market_ctx(game: Game, detail: Optional[dict]) -> dict[str, Any]:
+    """Prediction-market data for the game page: live while the markets trade, otherwise the
+    data the pick was made with."""
+    live_on = live.is_live(game)
+    lv = live.snapshot(game) if live_on else None
+    if lv and lv["ready"]:
+        pm, ks, mk, source = lv["polymarket"], lv["kalshi"], lv["markets"], "live"
+    elif detail:
+        pm, ks = detail.get("polymarket") or None, detail.get("kalshi") or None
+        mk = detail.get("markets") or markets.combine({"Polymarket": pm, "Kalshi": ks}, game.away, game.home)
+        source = "pick"
+    else:
+        pm = ks = mk = None
+        source = ""
+    return {"pm": pm, "ks": ks, "mk": mk, "lv": lv, "live_on": live_on, "market_from": source, "live_seconds": live.LIVE_SECONDS}
+
+
+@app.get("/game/{game_id}/live")
+def game_live(game_id: str, session: Session = Depends(get_session)):
+    """Fresh HTML for the live parts of the game page (big money and the pick). Polled by the page."""
+    game = session.get(Game, game_id)
+    if not game:
+        raise HTTPException(404, "Game not found")
+    pick = get_pick(session, game.id) or _pick_for(session, game)  # the draft is re-scored by the live refresh
+    detail = pick.detail if pick else None
+    ctx = {"game": game, "pick": pick, "detail": detail, "started": _aware(game.kickoff) <= utcnow(), **_market_ctx(game, detail)}
+    return JSONResponse(
+        {
+            "live": ctx["live_on"],
+            "bigmoney": templates.get_template("_bigmoney.html").render(ctx),
+            "pick": templates.get_template("_pick_section.html").render(ctx) if detail else None,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/game/{game_id}", response_class=HTMLResponse)
 def game_page(request: Request, game_id: str, session: Session = Depends(get_session)):
     game = session.get(Game, game_id)
@@ -224,12 +272,14 @@ def game_page(request: Request, game_id: str, session: Session = Depends(get_ses
     patterns = latest_analysis(session, "patterns", game.id)
     money = latest_analysis(session, "money", game.id)
     started = _aware(game.kickoff) <= utcnow()
+    detail = pick.detail if pick else None
     return render(
         request,
         "game.html",
+        **_market_ctx(game, detail),
         game=game,
         pick=pick,
-        detail=pick.detail if pick else None,
+        detail=detail,
         patterns=patterns.payload if patterns else None,
         patterns_at=patterns.created_at if patterns else None,
         money=money.payload if money else None,

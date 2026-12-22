@@ -23,13 +23,26 @@ Keys are read only on the server and never sent to the browser.
 Command line:
 
 ```bash
-python scripts/run_game.py 2026_16_HOU_PHI --polymarket             # big trades and money flow (free)
-python scripts/run_game.py 2026_15_SEA_PHI --backtest --polymarket # past game: pick as of kickoff, graded
+python scripts/run_game.py 2026_16_HOU_PHI --markets                # Polymarket + Kalshi big trades and money flow (free)
+python scripts/run_game.py 2026_15_SEA_PHI --backtest --markets    # past game: pick as of kickoff, graded
 python scripts/run_game.py 2026_15_NE_KC --odds --money --patterns  # upcoming game
 python scripts/run_game.py --explore 73                             # number explorer
-python -m app.jobs sync|odds|polymarket|lock|grade                             # background jobs by hand
+python -m app.jobs sync|odds|markets|lock|grade                             # background jobs by hand
 pytest
 ```
+
+## Put it online
+
+GitHub Pages can't run this app (it only serves static files), so it needs a host that runs Python.
+
+**Render (easiest):** sign in at render.com with GitHub, choose **New → Blueprint**, pick this repo, and deploy. `render.yaml` sets everything up.
+Keys are optional; add them under the service's **Environment** tab if you want them.
+On Render's free plan the app sleeps after about 15 minutes with no visitors (the first visit then takes up to a minute), picks only lock automatically while it's awake,
+and saved picks are wiped whenever it restarts. A paid plan with a disk keeps it awake and keeps the record.
+
+**Anywhere with Docker:** `docker build -t number-game . && docker run -p 8000:8000 -v $PWD/data:/app/data number-game`.
+
+Run a single process (no `--workers`): live data and the pick-locking scheduler are kept in memory.
 
 ## How it works
 
@@ -38,7 +51,9 @@ pytest
 | Numerology | `app/numerology.py` | Add digits until one remains, keeping 11, 22 and 33. Fixed point table, versioned (`RULES_VERSION`). |
 | Pick Score | `app/scoring.py` | Numerology 40 / Money 30 / Strength 30 (editable). The two teams split each part, so each team's score is out of 100. Every game gets a named winner. Gap under 5 = **low confidence**. Exact tie = betting favorite. |
 | NFL data | `app/sports/nfl.py` | Free nflverse files: schedule and lines, rosters (jersey numbers), weekly stats, injury reports. Everything is read as of kickoff. |
-| Polymarket | `app/sources/polymarket.py` | Free, no key. Win chance and its movement, money share vs trade share, and the biggest trades with a link to each transaction. Backtests only use trades made before kickoff. |
+| Polymarket | `app/sources/polymarket.py` | Free, no key. Win chance and its movement, money share vs trade share, and the biggest trades with the trader's name and a link to each transaction. |
+| Kalshi | `app/sources/kalshi.py` | Free, no key. Same signals; often far more volume. Trades are anonymous, linked to their public API record. |
+| Live view | `app/live.py` | While a game's markets trade, its page updates every 15 seconds with new trades. Only new trades are fetched each time. The draft pick is re-scored every 5 minutes; a locked pick never changes. Backtests only use trades made before the lock. |
 | Odds (optional) | `app/sources/odds_api.py` | The Odds API: median line across US books, stored as snapshots for line movement. |
 | Agent | `app/agent/` | Claude (`claude-sonnet-5-6`, Messages API, web search and web fetch) records each pattern, split or bet with a source URL and an exact quote. |
 | Verification | `app/agent/verify.py` | A claim is **verified** only if its quote is found in the page Claude fetched, or on the page fetched by the server. Everything else is shown as **unverified** and never counts toward a pick. |

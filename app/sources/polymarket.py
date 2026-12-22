@@ -20,17 +20,15 @@ from typing import Any, Callable, Optional
 
 import httpx
 
-from ..config import BIG_BET_USD, WHALE_BET_USD
 from ..sports.nfl_teams import TEAMS
+from .markets import FLOW_WINDOW_HOURS, TradeBook, bet_label, normalize
 
 log = logging.getLogger(__name__)
 
 GAMMA = "https://gamma-api.polymarket.com"
 DATA = "https://data-api.polymarket.com"
 
-LARGE_TRADE_USD = 10_000  # trades this size and up are listed as "big money"
 MAX_TRADE_PAGES = 40  # 1,000 trades a page, newest first
-FLOW_WINDOW_HOURS = 72  # money flow counts trades from this many hours before the cutoff
 
 Getter = Callable[[str, dict[str, Any]], Any]
 
@@ -181,12 +179,18 @@ def find_game_market(away: str, home: str, local_date: str, kickoff: datetime, g
 
 
 def fetch_trades(
-    condition_id: str, cutoff: Optional[datetime], get: Getter = http_get, window_hours: float = FLOW_WINDOW_HOURS
+    condition_id: str,
+    cutoff: Optional[datetime],
+    get: Getter = http_get,
+    window_hours: float = FLOW_WINDOW_HOURS,
+    stop_before: Optional[float] = None,
 ) -> tuple[list[dict], bool]:
     """Trades in the `window_hours` before `cutoff` (default now). The API has no time filter and
-    returns newest first, so page back until the window start. Returns (trades, complete)."""
+    returns newest first, so page back until the window start (or `stop_before`, for a live
+    refresh that already has the older trades). Returns (trades, complete)."""
     end = _aware(cutoff).timestamp() if cutoff else datetime.now(timezone.utc).timestamp()
     start = end - window_hours * 3600
+    stop = max(start, stop_before or start)
     out: list[dict] = []
     complete = False
     params: dict[str, Any] = {"condition_id": condition_id, "limit": 1000}
@@ -196,7 +200,7 @@ def fetch_trades(
         out.extend(rows)
         cursor = (resp.get("pagination") or {}).get("next_cursor")
         oldest = min((float(t.get("timestamp") or 0) for t in rows), default=0)
-        if not cursor or not rows or oldest < start:
+        if not cursor or not rows or oldest < stop:
             complete = True
             break
         params = {"condition_id": condition_id, "limit": 1000, "cursor": cursor}
@@ -220,6 +224,8 @@ def _trade_view(t: dict, market: GameMarket) -> Optional[dict]:
     who = name or t.get("pseudonym") or (wallet[:6] + "…" + wallet[-4:] if wallet else "unknown")
     tx = t.get("transaction_hash") or t.get("transactionHash") or ""
     return {
+        "source": "Polymarket",
+        "id": f"{tx}:{t.get('token_id') or t.get('asset') or ''}:{wallet}:{t.get('size')}:{t.get('price')}:{t.get('timestamp')}",
         "team": on_team,
         "outcome": outcome,
         "side": side,
@@ -230,7 +236,7 @@ def _trade_view(t: dict, market: GameMarket) -> Optional[dict]:
         "wallet": wallet,
         "profile_url": f"https://polymarket.com/profile/{wallet}" if wallet else "",
         "source_url": f"https://polygonscan.com/tx/{tx}" if tx else market.url,
-        "label": "whale bet" if usd >= WHALE_BET_USD else "big bet" if usd >= BIG_BET_USD else "",
+        "label": bet_label(usd),
     }
 
 
@@ -244,17 +250,31 @@ def price_history(token_id: str, cutoff: Optional[datetime], get: Getter = http_
 
 
 def game_snapshot(
-    away: str, home: str, local_date: str, kickoff: datetime, *, cutoff: Optional[datetime] = None, get: Getter = http_get
+    away: str,
+    home: str,
+    local_date: str,
+    kickoff: datetime,
+    *,
+    cutoff: Optional[datetime] = None,
+    get: Getter = http_get,
+    cache: Optional[dict] = None,
 ) -> dict[str, Any]:
-    """Everything the app uses from Polymarket for one game, as of `cutoff` (default: now)."""
+    """Everything the app uses from Polymarket for one game, as of `cutoff` (default: now).
+
+    `cache` (live mode only, cutoff None) keeps the market and the trades already seen between
+    calls, so a refresh only pages through trades newer than the last one."""
     now = datetime.now(timezone.utc)
-    out: dict[str, Any] = {"found": False, "fetched_at": now.isoformat(), "cutoff": cutoff.isoformat() if cutoff else None}
+    out: dict[str, Any] = {"source": "Polymarket", "found": False, "fetched_at": now.isoformat(), "cutoff": cutoff.isoformat() if cutoff else None}
+    if cutoff is not None:
+        cache = None
     try:
-        market = find_game_market(away, home, local_date, kickoff, get)
+        market = (cache or {}).get("market") or find_game_market(away, home, local_date, kickoff, get)
         if not market:
             out["note"] = "No Polymarket market found for this game."
             return out
-        out.update(found=True, url=market.url, title=market.title, question=market.question, volume=market.volume)
+        if cache is not None:
+            cache["market"] = market
+        out.update(found=True, url=market.url, title=market.title, question=market.question, volume=market.volume, volume_unit="usd")
 
         # Price now (or at cutoff) and where it started, from the price history.
         prob, open_prob = {}, {}
@@ -265,36 +285,28 @@ def game_snapshot(
                 open_prob[team], prob[team] = hist[0][1], hist[-1][1]
         if not prob and market.prices and cutoff is None:
             prob = {market.teams[o]: p for o, p in zip(market.outcomes, market.prices)}
-        if len(prob) == 2:
-            total = prob[away] + prob[home] or 1
-            out["prob"] = {t: prob[t] / total for t in prob}
-        if len(open_prob) == 2:
-            total = open_prob[away] + open_prob[home] or 1
-            out["open_prob"] = {t: open_prob[t] / total for t in open_prob}
-            if "prob" in out:
-                out["move"] = {t: out["prob"][t] - out["open_prob"][t] for t in (away, home)}
+        if p := normalize(prob, away, home):
+            out["prob"] = p
+        if (o := normalize(open_prob, away, home)) and p:
+            out["open_prob"] = o
+            out["move"] = {t: p[t] - o[t] for t in (away, home)}
 
         # Money flow: share of trades ("tickets") and of dollars on each team.
-        trades, complete = fetch_trades(market.condition_id, cutoff, get)
+        end = (_aware(cutoff) if cutoff else now).timestamp()
+        start = end - FLOW_WINDOW_HOURS * 3600
+        book: TradeBook = (cache or {}).get("book") or TradeBook()
+        stop_before = (book.newest - 60) if book.newest else None
+        trades, complete = fetch_trades(market.condition_id, cutoff, get, stop_before=stop_before)
+        for t in sorted(trades, key=lambda t: float(t.get("timestamp") or 0)):
+            if (v := _trade_view(t, market)) and start <= v["timestamp"] < end:
+                book.add(v)
+        book.complete = book.complete and complete
+        book.prune(start)
+        if cache is not None:
+            cache["book"] = book
         out["flow_window_hours"] = FLOW_WINDOW_HOURS
-        out["flow_complete"] = complete
-        views = [v for t in trades if (v := _trade_view(t, market))]
-        tickets = {away: 0, home: 0}
-        cash = {away: 0.0, home: 0.0}
-        for v in views:
-            tickets[v["team"]] += 1
-            cash[v["team"]] += v["usd"]
-        n, total_cash = sum(tickets.values()), sum(cash.values())
-        out["trades_counted"] = n
-        out["cash_total"] = round(total_cash, 2)
-        if n and total_cash:
-            out["flow"] = {
-                t: {"ticket_pct": 100 * tickets[t] / n, "money_pct": 100 * cash[t] / total_cash, "usd": round(cash[t], 2), "trades": tickets[t]}
-                for t in (away, home)
-            }
-        big = sorted((v for v in views if v["usd"] >= LARGE_TRADE_USD), key=lambda v: -v["usd"])
-        out["big_trades"] = big[:15]
-        out["whales"] = [v for v in big if v["label"]]
+        out["flow_complete"] = book.complete
+        out.update(book.summary(start, end, away, home))
     except PolymarketError as exc:
         out["error"] = str(exc)
     return out

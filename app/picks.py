@@ -15,7 +15,7 @@ from .config import DISCLAIMER, settings
 from .db import Analysis, Game, Pick, get_weights, latest_analysis, utcnow
 from .numerology import RULES_VERSION, date_number, record_number, reduce_number, score_team
 from .scoring import PickResult, TeamInputs, score_game
-from .sources import odds_api
+from .sources import markets, odds_api
 from .sports import nfl
 from .sports.nfl_teams import full_name
 
@@ -41,10 +41,11 @@ def money_payload_as_of(session: Session, game: Game, as_of: Optional[datetime])
     return row.payload if row else None
 
 
-def polymarket_payload_as_of(session: Session, game: Game, as_of: Optional[datetime]) -> Optional[dict]:
-    """Latest Polymarket snapshot. For a backtest (as_of set) only a snapshot cut off at as_of counts."""
+def market_payload_as_of(session: Session, game: Game, kind: str, as_of: Optional[datetime]) -> Optional[dict]:
+    """Latest prediction-market snapshot ("polymarket" or "kalshi"). For a backtest (as_of set)
+    only a snapshot cut off at or before as_of counts."""
     rows = session.exec(
-        select(Analysis).where(Analysis.kind == "polymarket", Analysis.key == game.id).order_by(Analysis.created_at.desc())
+        select(Analysis).where(Analysis.kind == kind, Analysis.key == game.id).order_by(Analysis.created_at.desc())
     ).all()
     for row in rows:
         p = row.payload
@@ -53,6 +54,10 @@ def polymarket_payload_as_of(session: Session, game: Game, as_of: Optional[datet
         if p.get("cutoff") and datetime.fromisoformat(p["cutoff"]) <= _aware(as_of):
             return p
     return None
+
+
+def polymarket_payload_as_of(session: Session, game: Game, as_of: Optional[datetime]) -> Optional[dict]:
+    return market_payload_as_of(session, game, "polymarket", as_of)
 
 
 def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = None, use_money: bool = True) -> dict[str, Any]:
@@ -66,37 +71,40 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
     lines = odds_api.line_view(session, game, as_of)
     money_payload = money_payload_as_of(session, game, as_of) if use_money else None
     money = money_inputs(money_payload, game.away, game.home)
-    pm = polymarket_payload_as_of(session, game, as_of) or {}
-    pm_ok = bool(pm.get("found"))
+    pm = market_payload_as_of(session, game, "polymarket", as_of) or {}
+    ks = market_payload_as_of(session, game, "kalshi", as_of) or {}
+    mk = markets.combine({"Polymarket": pm, "Kalshi": ks}, game.away, game.home)
+    mk_ok = mk["found"]
+    mk_name = " + ".join(mk["sources"])
 
-    # Market probability: Polymarket first, then The Odds API / schedule line.
-    if pm_ok and pm.get("prob"):
-        win_prob, favorite, prob_source = pm["prob"], max(pm["prob"], key=pm["prob"].get), "Polymarket"
-        if pm["prob"][game.away] == pm["prob"][game.home]:
+    # Market probability: prediction markets first, then The Odds API / schedule line.
+    if mk_ok and mk.get("prob"):
+        win_prob, favorite, prob_source = mk["prob"], max(mk["prob"], key=mk["prob"].get), mk_name
+        if mk["prob"][game.away] == mk["prob"][game.home]:
             favorite = None
     elif lines.get("available"):
         win_prob, favorite, prob_source = lines["prob"], lines.get("favorite"), lines["source_label"]
     else:
         win_prob, favorite, prob_source = None, None, ""
-    if pm_ok and pm.get("move"):
-        move = pm["move"]
+    if mk_ok and mk.get("move"):
+        move = mk["move"]
     elif lines.get("available") and lines["snapshots"] > 1:
         move = lines["move"]
     else:
         move = None
     # Money share: a verified published split first, otherwise Polymarket's trade flow.
     split, split_source = money["split"], "published splits"
-    if not split and pm_ok and pm.get("flow"):
-        f = pm["flow"]
+    if not split and mk_ok and mk.get("flow"):
+        f = mk["flow"]
         # Small markets are noisy: below $25,000 traded, pull the split toward 50/50 in proportion.
-        w = min(1.0, (pm.get("cash_total") or 0) / PM_FULL_WEIGHT_USD)
+        w = min(1.0, (mk.get("cash_total") or 0) / PM_FULL_WEIGHT_USD)
         split = {t: (50 + (f[t]["money_pct"] - 50) * w, 50 + (f[t]["ticket_pct"] - 50) * w) for t in (game.away, game.home)}
-        split_source = f"Polymarket, {pm.get('trades_counted', 0)} trades, ${pm.get('cash_total', 0):,.0f}"
+        split_source = f"{mk_name}, {mk.get('trades_counted', 0):,} trades, ${mk.get('cash_total', 0):,.0f}"
         if w < 1:
             split_source += f", small market so counted at {w:.0%}"
     bets = {t: list(money["bets"][t]) for t in (game.away, game.home)}
-    for w in pm.get("whales", []) if pm_ok else []:
-        bets[w["team"]].append({"amount_usd": w["usd"], "label": w["label"], "sportsbook": "Polymarket", "source_url": w["source_url"]})
+    for w in mk.get("whales", []) if mk_ok else []:
+        bets[w["team"]].append({"amount_usd": w["usd"], "label": w["label"], "sportsbook": w.get("source", "Polymarket"), "source_url": w["source_url"]})
 
     inputs = {}
     for side, ctx in ctxs.items():
@@ -150,6 +158,8 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
             "used": use_money,
         },
         "polymarket": pm,
+        "kalshi": ks,
+        "markets": mk,
         "prob_source": prob_source,
         "result": {
             "winner": result.winner,
@@ -210,7 +220,7 @@ def upsert_pick(
     if backtest:
         analysis["money"]["note"] = (
             "Backtest: news reports of splits and bets are not used, because pages read today could include "
-            "information from after kickoff. Polymarket trades and prices are used only up to the lock time."
+            "information from after kickoff. Polymarket and Kalshi trades and prices are used only up to the lock time."
         )
     r = analysis["result"]
     pick = pick or Pick(game_id=game.id, sport=game.sport, kickoff=kickoff, winner="", loser="", winner_score=0, loser_score=0)

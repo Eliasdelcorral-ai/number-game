@@ -8,7 +8,7 @@
     {% if pick.low_confidence %}<span class="chip warn">Low confidence</span>{% endif %}
     {% if pick.tiebreak %}<span class="chip">Tiebreak: favorite</span>{% endif %}
     {% if pick.locked %}<span class="chip lock">Locked</span>{% elif game.kickoff and not started %}<span class="chip muted">Draft</span>{% endif %}
-    {% if d.polymarket and d.polymarket.whales %}<span class="chip whale">Whale bet</span>{% endif %}
+    {% if (d.markets and d.markets.whales) or (d.polymarket and d.polymarket.whales) %}<span class="chip whale">Whale bet</span>{% endif %}
     {% if pick.result %}<span class="chip res res-{{ pick.result }}">{{ {'W':'Won','L':'Lost','P':'Push'}[pick.result] }}</span>{% endif %}
   </div>
   <div class="bar" role="img" aria-label="{{ game.away }} {{ s[game.away].total }} – {{ game.home }} {{ s[game.home].total }}">

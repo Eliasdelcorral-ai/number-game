@@ -53,25 +53,29 @@ def print_claims(payload: dict) -> None:
           f"{u.get('input_tokens', 0):,} in / {u.get('output_tokens', 0):,} out tokens, model {payload.get('model')})")
 
 
-def print_polymarket(pm: dict) -> None:
-    print("Polymarket:")
+def print_market(name: str, pm: dict) -> None:
+    print(f"{name}:")
     if pm.get("error"):
         print(f"  ! {pm['error']}")
         return
     if not pm.get("found"):
         print(f"  {pm.get('note', 'no market found')}")
         return
-    print(f"  {pm['title']}  {pm['url']}  volume ${pm.get('volume', 0):,.0f}")
+    unit = "contracts" if pm.get("volume_unit") == "contracts" else "$"
+    vol = f"{pm.get('volume', 0):,.0f} contracts" if unit == "contracts" else f"${pm.get('volume', 0):,.0f}"
+    print(f"  {pm['title']}  {pm['url']}  volume {vol}")
     for t, p in (pm.get("prob") or {}).items():
         mv = (pm.get("move") or {}).get(t)
         print(f"  {t}: {p:.0%}" + (f" (moved {mv * 100:+.1f} pts)" if mv is not None else ""))
     for t, f in (pm.get("flow") or {}).items():
-        print(f"  {t}: {f['money_pct']:.0f}% of money (${f['usd']:,.0f}), {f['ticket_pct']:.0f}% of trades")
+        print(f"  {t}: {f['money_pct']:.0f}% of money (${f['usd']:,.0f}), {f['ticket_pct']:.0f}% of trades ({f['trades']:,})")
+    if pm.get("flow_complete") is False:
+        print("  (newest trades only: too many to page through)")
     for b in pm.get("big_trades", [])[:10]:
         tag = f"[{b['label']}] " if b["label"] else ""
         print(f"  • {tag}${b['usd']:,.0f} on {b['team']} by {b['trader']}  {b['source_url']}")
     if not pm.get("whales"):
-        print("  No whale or big bets ($1M+) on Polymarket.")
+        print(f"  No whale or big bets ($1M+) on {name}.")
 
 
 def main() -> None:
@@ -81,7 +85,8 @@ def main() -> None:
     ap.add_argument("--lock", action="store_true", help="upcoming game: lock the pick now")
     ap.add_argument("--patterns", action="store_true", help="run the Claude pattern agent")
     ap.add_argument("--money", action="store_true", help="run the Claude money-signal agent (upcoming games)")
-    ap.add_argument("--polymarket", action="store_true", help="pull Polymarket price, money flow and big trades (free)")
+    ap.add_argument("--markets", "--polymarket", dest="markets", action="store_true",
+                    help="pull Polymarket and Kalshi prices, money flow and big trades (free)")
     ap.add_argument("--odds", action="store_true", help="take a live odds snapshot first (uses The Odds API credits)")
     ap.add_argument("--explore", metavar="SUBJECT", help="run the number explorer instead")
     ap.add_argument("--json", action="store_true")
@@ -105,13 +110,14 @@ def main() -> None:
         print(f"{game.id}: {game.away} @ {game.home}, kickoff {game.kickoff:%Y-%m-%d %H:%M} UTC"
               + (f", final {game.away_score}-{game.home_score}" if game.is_final else ""))
 
-        if args.polymarket:
+        if args.markets:
             cutoff = None
             if args.backtest:
                 from datetime import timedelta
                 cutoff = game.kickoff - timedelta(minutes=settings.lock_minutes_before)
-            pm = jobs.refresh_polymarket(s, game, cutoff=cutoff).payload
-            print_polymarket(pm)
+            snaps = jobs.refresh_markets(s, game, cutoff=cutoff)
+            print_market("Polymarket", snaps["polymarket"])
+            print_market("Kalshi", snaps["kalshi"])
         if args.odds:
             print("odds snapshot:", jobs.snapshot_odds(s))
         if args.money:

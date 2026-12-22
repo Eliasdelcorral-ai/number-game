@@ -42,7 +42,36 @@ def sync_schedule(session: Session) -> int:
     now = utcnow()
     for g in session.exec(select(Game).where(Game.sport == "nfl", Game.kickoff > now, Game.kickoff < now + timedelta(days=14))):
         nfl.record_schedule_snapshot(session, g)
+    rescore_drafts(session)
     return n
+
+
+DRAFT_DAYS_AHEAD = {"nfl": 8, "nba": 2}  # the games the Today page shows
+
+
+def rescore_drafts(session: Session) -> int:
+    """Re-score the draft picks the Today page shows, so it can show them without waiting."""
+    from .picks import upsert_pick
+
+    now = utcnow()
+    n = 0
+    for g in session.exec(select(Game).where(Game.kickoff > now, Game.kickoff < now + timedelta(days=8))).all():
+        if _aware(g.kickoff) > now + timedelta(days=DRAFT_DAYS_AHEAD.get(g.sport, 8)):
+            continue
+        try:
+            upsert_pick(session, g)
+            n += 1
+        except PickClosed:
+            pass
+        except Exception:
+            log.exception("could not re-score %s", g.id)
+            session.rollback()
+    return n
+
+
+def rescore_drafts_now() -> None:
+    with Session(engine) as s:
+        rescore_drafts(s)
 
 
 def snapshot_odds(session: Session) -> Optional[dict]:

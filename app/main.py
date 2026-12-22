@@ -180,11 +180,20 @@ def _status(key: str) -> Optional[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-def _pick_for(session: Session, game: Game) -> Any:
-    """Locked pick if there is one; otherwise a fresh draft (only before kickoff)."""
+DRAFT_FRESH_MINUTES = 60  # the Today page reuses a draft scored this recently; background jobs re-score hourly
+
+
+def _pick_for(session: Session, game: Game, *, reuse_fresh: bool = False, weights: Optional[dict] = None) -> Any:
+    """Locked pick if there is one; otherwise a fresh draft (only before kickoff).
+    reuse_fresh: keep a draft scored in the last hour with the current weights, instead of
+    re-scoring it (re-scoring every game made the Today page slow)."""
     pick = get_pick(session, game.id)
     if pick and pick.locked:
         return pick
+    if reuse_fresh and pick and _aware(game.kickoff) > utcnow():
+        recent = _aware(pick.updated_at) > utcnow() - timedelta(minutes=DRAFT_FRESH_MINUTES)
+        if recent and (pick.detail or {}).get("weights") == (weights or get_weights(session)):
+            return pick
     if _aware(game.kickoff) > utcnow():
         try:
             return upsert_pick(session, game)
@@ -216,9 +225,10 @@ def today(request: Request, sport: str = "nfl", session: Session = Depends(get_s
             .order_by(Game.kickoff)
         ).all()
         groups: dict[str, list] = {"Today": [], "Coming up": [], "Recent results": []}
+        weights = get_weights(session)
         for g in games:
             local = _aware(g.kickoff).astimezone(ET).date()
-            item = {"game": g, "pick": _pick_for(session, g), "started": _aware(g.kickoff) <= now}
+            item = {"game": g, "pick": _pick_for(session, g, reuse_fresh=True, weights=weights), "started": _aware(g.kickoff) <= now}
             if local == today_et:
                 groups["Today"].append(item)
             elif local > today_et:
@@ -407,4 +417,5 @@ def settings_save(
     if any(v < 0 or v > 100 for v in w.values()) or sum(w.values()) != 100:
         return render(request, "settings.html", weights=w, defaults=DEFAULT_WEIGHTS, error="Weights must each be 0-100 and add up to 100.", saved=0)
     set_weights(session, w)
+    threading.Thread(target=jobs.rescore_drafts_now, daemon=True, name="rescore").start()
     return RedirectResponse("/settings?saved=1", status_code=303)

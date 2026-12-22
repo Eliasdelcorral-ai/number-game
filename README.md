@@ -15,7 +15,7 @@ cp .env.example .env        # add ANTHROPIC_API_KEY and ODDS_API_KEY
 uvicorn app.main:app --reload
 ```
 
-Both keys are optional. Without any key the app still makes every pick from free NFL data and Polymarket.
+Both keys are optional. Without any key the app still makes every pick from free NFL data, Polymarket and Kalshi.
 `ANTHROPIC_API_KEY` (paid, from https://platform.claude.com) turns on the pattern research and the Number Explorer.
 `ODDS_API_KEY` (free tier at https://the-odds-api.com) adds sportsbook lines.
 Keys are read only on the server and never sent to the browser.

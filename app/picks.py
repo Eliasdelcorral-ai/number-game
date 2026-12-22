@@ -22,6 +22,9 @@ from .sports.nfl_teams import full_name
 log = logging.getLogger(__name__)
 
 
+PM_FULL_WEIGHT_USD = 25_000  # Polymarket money flow counts fully once this much has been traded
+
+
 class PickClosed(RuntimeError):
     """Raised when someone tries to create or change a pick after kickoff."""
 
@@ -85,8 +88,12 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
     split, split_source = money["split"], "published splits"
     if not split and pm_ok and pm.get("flow"):
         f = pm["flow"]
-        split = {t: (f[t]["money_pct"], f[t]["ticket_pct"]) for t in (game.away, game.home)}
-        split_source = f"Polymarket, {pm.get('trades_counted', 0)} trades"
+        # Small markets are noisy: below $25,000 traded, pull the split toward 50/50 in proportion.
+        w = min(1.0, (pm.get("cash_total") or 0) / PM_FULL_WEIGHT_USD)
+        split = {t: (50 + (f[t]["money_pct"] - 50) * w, 50 + (f[t]["ticket_pct"] - 50) * w) for t in (game.away, game.home)}
+        split_source = f"Polymarket, {pm.get('trades_counted', 0)} trades, ${pm.get('cash_total', 0):,.0f}"
+        if w < 1:
+            split_source += f", small market so counted at {w:.0%}"
     bets = {t: list(money["bets"][t]) for t in (game.away, game.home)}
     for w in pm.get("whales", []) if pm_ok else []:
         bets[w["team"]].append({"amount_usd": w["usd"], "label": w["label"], "sportsbook": "Polymarket", "source_url": w["source_url"]})

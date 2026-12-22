@@ -5,8 +5,9 @@ transaction), and a pick for a past game can use only trades made before kickoff
 
 APIs used (all public, read-only):
   Gamma  https://gamma-api.polymarket.com  /events, /events/slug/{slug}   find the game's market
-  Data   https://data-api.polymarket.com   /trades?market=<conditionId>    individual trades
-  CLOB   https://clob.polymarket.com       /prices-history?market=<token>  price over time
+  Data   https://data-api.polymarket.com   /v2/trades?condition_id=<id>    individual trades
+  Data   https://data-api.polymarket.com   /v2/prices-history?token_id=<t> price over time
+(The v1 Data API and CLOB /prices-history were retired by Polymarket in 2026.)
 """
 
 from __future__ import annotations
@@ -26,10 +27,10 @@ log = logging.getLogger(__name__)
 
 GAMMA = "https://gamma-api.polymarket.com"
 DATA = "https://data-api.polymarket.com"
-CLOB = "https://clob.polymarket.com"
 
 LARGE_TRADE_USD = 10_000  # trades this size and up are listed as "big money"
-MAX_TRADE_PAGES = 6  # 500 trades a page
+MAX_TRADE_PAGES = 40  # 1,000 trades a page, newest first
+FLOW_WINDOW_HOURS = 72  # money flow counts trades from this many hours before the cutoff
 
 Getter = Callable[[str, dict[str, Any]], Any]
 
@@ -105,9 +106,13 @@ class GameMarket:
         return None
 
 
-def _slug_guesses(away: str, home: str, local_date: str) -> list[str]:
+def _slug_guesses(away: str, home: str, local_date: str, kickoff: datetime) -> list[str]:
+    """Polymarket game slugs use the UTC kickoff date, e.g. nfl-hou-phi-2026-12-25 for a 8:15 PM ET game on the 24th."""
     a, h = away.lower(), home.lower()
-    return [f"nfl-{a}-{h}-{local_date}", f"nfl-{h}-{a}-{local_date}"]
+    dates = [_aware(kickoff).strftime("%Y-%m-%d")]
+    if local_date not in dates:
+        dates.append(local_date)
+    return [f"nfl-{a}-{h}-{d}" for d in dates]
 
 
 def _pick_moneyline(event: dict, teams: tuple[str, str]) -> Optional[GameMarket]:
@@ -142,7 +147,7 @@ def _pick_moneyline(event: dict, teams: tuple[str, str]) -> Optional[GameMarket]
 
 def find_game_market(away: str, home: str, local_date: str, kickoff: datetime, get: Getter = http_get) -> Optional[GameMarket]:
     teams = (away, home)
-    for slug in _slug_guesses(away, home, local_date):
+    for slug in _slug_guesses(away, home, local_date, kickoff):
         event = get(f"{GAMMA}/events/slug/{slug}", {})
         if isinstance(event, dict) and event:
             found = _pick_moneyline(event, teams)
@@ -175,18 +180,28 @@ def find_game_market(away: str, home: str, local_date: str, kickoff: datetime, g
 # ---------------------------------------------------------------------------
 
 
-def fetch_trades(condition_id: str, cutoff: Optional[datetime], get: Getter = http_get) -> list[dict]:
-    """All trades on the market made before `cutoff` (newest first, capped)."""
+def fetch_trades(
+    condition_id: str, cutoff: Optional[datetime], get: Getter = http_get, window_hours: float = FLOW_WINDOW_HOURS
+) -> tuple[list[dict], bool]:
+    """Trades in the `window_hours` before `cutoff` (default now). The API has no time filter and
+    returns newest first, so page back until the window start. Returns (trades, complete)."""
+    end = _aware(cutoff).timestamp() if cutoff else datetime.now(timezone.utc).timestamp()
+    start = end - window_hours * 3600
     out: list[dict] = []
-    for page in range(MAX_TRADE_PAGES):
-        rows = get(f"{DATA}/trades", {"market": condition_id, "limit": 500, "offset": page * 500, "takerOnly": "true"}) or []
+    complete = False
+    params: dict[str, Any] = {"condition_id": condition_id, "limit": 1000}
+    for _ in range(MAX_TRADE_PAGES):
+        resp = get(f"{DATA}/v2/trades", params) or {}
+        rows = resp.get("data") or []
         out.extend(rows)
-        if len(rows) < 500:
+        cursor = (resp.get("pagination") or {}).get("next_cursor")
+        oldest = min((float(t.get("timestamp") or 0) for t in rows), default=0)
+        if not cursor or not rows or oldest < start:
+            complete = True
             break
-    if cutoff is not None:
-        ts = _aware(cutoff).timestamp()
-        out = [t for t in out if float(t.get("timestamp") or 0) < ts]
-    return out
+        params = {"condition_id": condition_id, "limit": 1000, "cursor": cursor}
+    window = [t for t in out if start <= float(t.get("timestamp") or 0) < end]
+    return window, complete
 
 
 def _trade_view(t: dict, market: GameMarket) -> Optional[dict]:
@@ -198,9 +213,12 @@ def _trade_view(t: dict, market: GameMarket) -> Optional[dict]:
     side = (t.get("side") or "BUY").upper()
     usd = float(t.get("size") or 0) * float(t.get("price") or 0)
     on_team = team if side == "BUY" else other  # selling one side is money against it
-    wallet = t.get("proxyWallet") or ""
-    who = t.get("name") or t.get("pseudonym") or (wallet[:6] + "…" + wallet[-4:] if wallet else "unknown")
-    tx = t.get("transactionHash") or ""
+    wallet = t.get("proxy_wallet") or t.get("proxyWallet") or ""
+    name = t.get("name") or ""
+    if name.lower().startswith("0x") and "-" in name:  # auto-generated "<wallet>-<number>" names
+        name = ""
+    who = name or t.get("pseudonym") or (wallet[:6] + "…" + wallet[-4:] if wallet else "unknown")
+    tx = t.get("transaction_hash") or t.get("transactionHash") or ""
     return {
         "team": on_team,
         "outcome": outcome,
@@ -217,8 +235,8 @@ def _trade_view(t: dict, market: GameMarket) -> Optional[dict]:
 
 
 def price_history(token_id: str, cutoff: Optional[datetime], get: Getter = http_get) -> list[tuple[int, float]]:
-    data = get(f"{CLOB}/prices-history", {"market": token_id, "interval": "max", "fidelity": 60}) or {}
-    pts = [(int(p["t"]), float(p["p"])) for p in data.get("history", []) if "t" in p and "p" in p]
+    data = get(f"{DATA}/v2/prices-history", {"token_id": token_id, "interval": "max"}) or {}
+    pts = [(int(p["timestamp"]), float(p["price"])) for p in data.get("data", []) if "timestamp" in p and "price" in p]
     if cutoff is not None:
         ts = _aware(cutoff).timestamp()
         pts = [p for p in pts if p[0] < ts]
@@ -257,7 +275,10 @@ def game_snapshot(
                 out["move"] = {t: out["prob"][t] - out["open_prob"][t] for t in (away, home)}
 
         # Money flow: share of trades ("tickets") and of dollars on each team.
-        views = [v for t in fetch_trades(market.condition_id, cutoff, get) if (v := _trade_view(t, market))]
+        trades, complete = fetch_trades(market.condition_id, cutoff, get)
+        out["flow_window_hours"] = FLOW_WINDOW_HOURS
+        out["flow_complete"] = complete
+        views = [v for t in trades if (v := _trade_view(t, market))]
         tickets = {away: 0, home: 0}
         cash = {away: 0.0, home: 0.0}
         for v in views:

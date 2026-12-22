@@ -6,10 +6,10 @@ from datetime import datetime, timezone
 from app.sources import polymarket as pm
 
 KICKOFF = datetime(2026, 12, 25, 1, 15, tzinfo=timezone.utc)
-T0 = int(datetime(2026, 12, 20, tzinfo=timezone.utc).timestamp())
+T0 = int(datetime(2026, 12, 23, tzinfo=timezone.utc).timestamp())  # inside the 72-hour window
 
 EVENT = {
-    "slug": "nfl-hou-phi-2026-12-24",
+    "slug": "nfl-hou-phi-2026-12-25",
     "title": "Texans vs. Eagles",
     "markets": [
         {"question": "Texans vs. Eagles: O/U 44.5", "outcomes": json.dumps(["Over", "Under"]), "conditionId": "0xtotal",
@@ -21,31 +21,39 @@ EVENT = {
 }
 
 TRADES = [
-    {"proxyWallet": "0xabc0000000000000000000000000000000000def", "side": "BUY", "outcome": "Texans", "size": 8_000_000,
-     "price": 0.70, "timestamp": T0 + 100, "name": "bigfish", "pseudonym": "Bold-Whale", "transactionHash": "0xtx1"},
-    {"proxyWallet": "0x1", "side": "BUY", "outcome": "Eagles", "size": 50_000, "price": 0.30, "timestamp": T0 + 200,
-     "name": "", "pseudonym": "Calm-Otter", "transactionHash": "0xtx2"},
-    {"proxyWallet": "0x2", "side": "SELL", "outcome": "Texans", "size": 100, "price": 0.72, "timestamp": T0 + 300,
-     "name": "", "pseudonym": "x", "transactionHash": "0xtx3"},
-    {"proxyWallet": "0x3", "side": "BUY", "outcome": "Eagles", "size": 2_000_000, "price": 0.60,
-     "timestamp": int(KICKOFF.timestamp()) + 600, "name": "late", "pseudonym": "", "transactionHash": "0xtx4"},
+    {"proxy_wallet": "0xabc0000000000000000000000000000000000def", "side": "BUY", "outcome": "Texans", "size": 8_000_000,
+     "price": 0.70, "timestamp": T0 + 100, "name": "bigfish", "pseudonym": "Bold-Whale", "transaction_hash": "0xtx1"},
+    {"proxy_wallet": "0x1", "side": "BUY", "outcome": "Eagles", "size": 50_000, "price": 0.30, "timestamp": T0 + 200,
+     "name": "", "pseudonym": "Calm-Otter", "transaction_hash": "0xtx2"},
+    {"proxy_wallet": "0x2", "side": "SELL", "outcome": "Texans", "size": 100, "price": 0.72, "timestamp": T0 + 300,
+     "name": "", "pseudonym": "x", "transaction_hash": "0xtx3"},
+    {"proxy_wallet": "0x3", "side": "BUY", "outcome": "Eagles", "size": 2_000_000, "price": 0.60,
+     "timestamp": int(KICKOFF.timestamp()) + 600, "name": "late", "pseudonym": "", "transaction_hash": "0xtx4"},
 ]
 
+def _hist(points):
+    return {"data": [{"timestamp": t, "price": p, "resolution_seconds": 0} for t, p in points],
+            "pagination": {"has_more": False, "next_cursor": None}}
+
+
 HISTORY = {
-    "111": {"history": [{"t": T0, "p": 0.66}, {"t": T0 + 500, "p": 0.74}, {"t": int(KICKOFF.timestamp()) + 900, "p": 0.20}]},
-    "222": {"history": [{"t": T0, "p": 0.34}, {"t": T0 + 500, "p": 0.26}, {"t": int(KICKOFF.timestamp()) + 900, "p": 0.80}]},
+    "111": _hist([(T0, 0.66), (T0 + 500, 0.74), (int(KICKOFF.timestamp()) + 900, 0.20)]),
+    "222": _hist([(T0, 0.34), (T0 + 500, 0.26), (int(KICKOFF.timestamp()) + 900, 0.80)]),
 }
 
 
 def fake_get(url, params):
-    if url.endswith("/events/slug/nfl-hou-phi-2026-12-24"):
+    if url.endswith("/events/slug/nfl-hou-phi-2026-12-25"):
         return EVENT
     if "/events/slug/" in url:
         return None
-    if url.endswith("/trades"):
-        return TRADES if params["offset"] == 0 else []
-    if url.endswith("/prices-history"):
-        return HISTORY[params["market"]]
+    if url.endswith("/v2/trades"):
+        assert params["condition_id"] == "0xml"
+        if "cursor" not in params:
+            return {"data": TRADES[:2], "pagination": {"has_more": True, "next_cursor": "c2"}}
+        return {"data": TRADES[2:], "pagination": {"has_more": False, "next_cursor": None}}
+    if url.endswith("/v2/prices-history"):
+        return HISTORY[params["token_id"]]
     if url.endswith("/events"):
         return []
     raise AssertionError(url)
@@ -55,7 +63,7 @@ def test_finds_the_moneyline_market_not_the_total():
     m = pm.find_game_market("HOU", "PHI", "2026-12-24", KICKOFF, fake_get)
     assert m.condition_id == "0xml"
     assert m.teams == {"Texans": "HOU", "Eagles": "PHI"}
-    assert m.url == "https://polymarket.com/event/nfl-hou-phi-2026-12-24"
+    assert m.url == "https://polymarket.com/event/nfl-hou-phi-2026-12-25"
 
 
 def test_snapshot_before_kickoff_ignores_later_trades_and_prices():
@@ -73,8 +81,9 @@ def test_snapshot_before_kickoff_ignores_later_trades_and_prices():
 
 
 def test_live_snapshot_includes_everything():
-    snap = pm.game_snapshot("HOU", "PHI", "2026-12-24", KICKOFF, get=fake_get)
-    assert snap["trades_counted"] == 4
+
+    snap = pm.game_snapshot("HOU", "PHI", "2026-12-24", KICKOFF, cutoff=KICKOFF.replace(hour=23, day=25), get=fake_get)
+    assert snap["trades_counted"] == 4 and snap["flow_complete"]
     assert {w["label"] for w in snap["whales"]} == {"whale bet", "big bet"}
 
 
@@ -92,3 +101,15 @@ def test_team_mapping():
     assert pm.team_for("Kansas City Chiefs", ("NE", "KC")) == "KC"
     assert pm.team_for("Patriots", ("NE", "KC")) == "NE"
     assert pm.team_for("Over", ("NE", "KC")) is None
+
+
+def test_trades_outside_the_window_are_not_counted():
+    old = dict(TRADES[0], timestamp=T0 - 5 * 86400)
+
+    def get(url, params):
+        if url.endswith("/v2/trades"):
+            return {"data": [TRADES[1], old], "pagination": {"next_cursor": "more"}}
+        return fake_get(url, params)
+
+    snap = pm.game_snapshot("HOU", "PHI", "2026-12-24", KICKOFF, cutoff=KICKOFF, get=get)
+    assert snap["trades_counted"] == 1 and snap["flow_complete"] and snap["whales"] == []

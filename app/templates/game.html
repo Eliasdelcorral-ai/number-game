@@ -110,7 +110,8 @@
         <tr><td>Dollars</td><td>${{ '{:,.0f}'.format(pm.flow[game.away].usd) }}</td><td>${{ '{:,.0f}'.format(pm.flow[game.home].usd) }}</td></tr>
       </tbody>
     </table>
-    <p class="small muted">Based on {{ pm.trades_counted }} trades. When the money share is bigger than the trade share, bigger bettors lean that way.</p>
+    <p class="small muted">Based on {{ pm.trades_counted }} trades (${{ '{:,.0f}'.format(pm.cash_total or 0) }}) in the {{ pm.flow_window_hours or 72 }} hours before {{ 'the lock' if pm.cutoff else 'now' }}{% if pm.flow_complete == false %}, newest trades only{% endif %}.
+      When the money share is bigger than the trade share, bigger bettors lean that way.{% if (pm.cash_total or 0) < 25000 %} Small market: under $25,000 traded, so it counts for less in the pick.{% endif %}</p>
     {% endif %}
     <h3>Biggest trades</h3>
     {% if pm.big_trades %}

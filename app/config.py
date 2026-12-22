@@ -64,7 +64,8 @@ HELPLINE_TEXT = "Gambling problem? Call 1-800-GAMBLER"
 HELPLINE_URL = "https://www.ncpgambling.org/help-treatment/"
 
 # Default Pick Score weights (editable in Settings, stored in the database).
-DEFAULT_WEIGHTS = {"numerology": 40, "money": 30, "strength": 30}
+# Team strength counts least by default: upsets happen (the 7-23 Jazz beat the 22-6 Lakers on Dec 10, 2026).
+DEFAULT_WEIGHTS = {"numerology": 45, "money": 35, "strength": 20}
 
 # Bet-size thresholds for reported single wagers.
 WHALE_BET_USD = 5_000_000

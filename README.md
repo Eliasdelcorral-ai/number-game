@@ -50,7 +50,7 @@ Run a single process (no `--workers`): live data and the pick-locking scheduler 
 | Part | Where | What |
 |---|---|---|
 | Numerology | `app/numerology.py` | Add digits until one remains, keeping 11, 22 and 33. Fixed point table, versioned (`RULES_VERSION`). |
-| Pick Score | `app/scoring.py` | Numerology 40 / Money 30 / Strength 30 (editable). The two teams split each part, so each team's score is out of 100. Every game gets a named winner. Gap under 5 = **low confidence**. Exact tie = betting favorite. |
+| Pick Score | `app/scoring.py` | Numerology 45 / Money 35 / Strength 20 by default (editable in Settings). The two teams split each part, so each team's score is out of 100. Every game gets a named winner. Gap under 5 = **low confidence**. Exact tie = betting favorite. |
 | NFL data | `app/sports/nfl.py` | Free nflverse files: schedule and lines, rosters (jersey numbers), weekly stats, injury reports. Everything is read as of kickoff. |
 | NBA | `app/sports/nba.py` | Free, no key (ESPN's public site API). Every game and score this season, DraftKings lines (opening and current), each team's points/rebounds/assists leaders with jersey numbers, and the injury report. Leaders and injuries are saved whenever they change, so a pick uses the copy from before tip-off. |
 | Polymarket | `app/sources/polymarket.py` | Free, no key. Win chance and its movement, money share vs trade share, and the biggest trades with the trader's name and a link to each transaction. |

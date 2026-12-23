@@ -69,11 +69,25 @@ copy of the database, picking each one with only what was known 15 minutes befor
 (`reports/backtest_*.md` and `.csv`). Add `--rescore` to pick again with changed rules without downloading the
 market trades again.
 
-| Rules | October 2026 | November 2026 | Both |
-|---|---|---|---|
-| 45/35/20, no favorite rule | 61.2% | 64.7% | 63.5% |
-| 34/33/33, follow favorites at 55%+ | 63.3% | 69.6% | 67.4% |
-| Always the favorite | 66.7% | 69.2% | 68.4% |
+| Rules | October 2026 | November 2026 | December 1–22 (final test) | All three |
+|---|---|---|---|---|
+| v1: 45/35/20, no favorite rule | 61.2% | 64.7% | – | – |
+| v2: 34/33/33, follow favorites at 55%+ | 63.3% | 69.6% | 63.0% | 66.2% |
+| v3: v2 + Elo + money share (current) | 64.6% | 70.6% | 63.0% | 67.0% |
+| Always the favorite | 66.7% | 69.2% | 61.3% | 66.3% |
 
-Numerology rules 1.1 (team name numbers, life path numbers, Chinese zodiac) are shown on the game page but not
-counted: in these replays they called the winner 45–54% of the time, no better than a coin flip.
+Pretend $100 a pick at the market's fair price, all three months: v3 +$348, always the favorite −$877.
+
+What was tested, and what counts now:
+
+- **Elo ratings** (`app/ratings.py`, tuned by `scripts/tune_strength.py` → `reports/strength_tuning.md`): tuned on
+  NFL 2006–2017 and NBA 2023-24/2024-25, checked on later seasons. Elo alone calls 65–68% of games; the betting
+  market is better (NFL 2024–26: 67.9% vs 65.6%). Elo now replaces last-5 form inside the strength part.
+- **Schedule spots**: rest days, NBA back-to-backs (the tired team lost 58% in 2023–25), NFL short weeks and byes.
+  They're part of Elo and shown on the game page.
+- **Whale test** (`scripts/whale_test.py` → `reports/whale_test.md`): teams with more $10k+ trades won *less* often
+  than their price said (−1.5 points over Oct–Dec). Only the overall money share beat the price: +2.9 points in
+  Oct–Nov, shrinking to +0.8 with December added, so it's weak. The money part now uses the money share; big trades, money-vs-tickets and line moves are shown but not counted.
+- **Numerology lab** (`scripts/numerology_lab.py` → `reports/numerology_lab.md`): every numerology rule tested alone
+  on NFL 2006–2026. None held up on later seasons, so no rule was added or re-weighted. Numerology stays at its
+  Settings weight for fun; in the replays it changes only a handful of picks either way.

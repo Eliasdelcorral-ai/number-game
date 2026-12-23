@@ -51,3 +51,21 @@ def test_live_endpoint_renders_trades(monkeypatch):
     assert "Latest trades" in html and "Live" in html
     page = c.get("/game/2026_16_HOU_PHI")
     assert page.status_code == 200 and "/game/2026_16_HOU_PHI/live" in page.text
+
+
+def test_elo_math():
+    from datetime import date, datetime, timezone
+
+    from app.history import HGame
+    from app.ratings import Elo, EloSettings, expected
+
+    assert expected(0) == 0.5 and round(expected(400), 3) == 0.909
+    e = Elo(EloSettings(k=20, home=0, carry=0.5))
+    g = HGame("nba", 2026, "x", date(2026, 1, 1), datetime(2026, 1, 1, tzinfo=timezone.utc), "A", "H", 110, 100)
+    e.update(g)
+    assert e.r["A"] > 1500 > e.r["H"] and round(e.r["A"] + e.r["H"]) == 3000
+    # Half of the distance from 1500 carries into the next season.
+    before = e.r["A"] - 1500
+    assert round(e.rating("A", 2027) - 1500, 6) == round(before * 0.5, 6)
+    g2 = HGame("nba", 2026, "y", date(2026, 1, 2), datetime(2026, 1, 2, tzinfo=timezone.utc), "A", "H", 1, 1, away_rest=1, home_rest=3)
+    assert Elo(EloSettings(20, 0, 0.5, rest_pts=10, b2b_pts=60)).prob(g2) < 0.5

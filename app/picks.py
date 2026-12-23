@@ -109,6 +109,8 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
     for w in mk.get("whales", []) if mk_ok else []:
         bets[w["team"]].append({"amount_usd": w["usd"], "label": w["label"], "sportsbook": w.get("source", "Polymarket"), "source_url": w["source_url"]})
 
+    elo_row = latest_analysis(session, "elo", game.sport)
+    elo = (elo_row.payload if elo_row else {}).get(game.id)
     inputs = {}
     for side, ctx in ctxs.items():
         t = ctx.team
@@ -125,6 +127,9 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
             money_source=split_source if split else "",
             line_move=move[t] if move else None,
             bets=bets[t],
+            elo_prob=(elo["p"] if side == "away" else 1 - elo["p"]) if elo else None,
+            elo_rating=elo[side] if elo else None,
+            spot_notes=[x for x in (elo or {}).get("spots", []) if x.startswith(t + " ")],
         )
     result = score_game(inputs["away"], inputs["home"], weights, favorite, settings.follow_favorite_at)
 
@@ -151,6 +156,7 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
         "weights": weights,
         "rules_version": RULES_VERSION,
         "follow_favorite_at": settings.follow_favorite_at,
+        "elo": elo,
         "numerology_next": {
             ctxs[side].team: {"raw": num_next[side].raw, "lines": [l for l in num_next[side].lines if l not in num[side].lines]}
             for side in ctxs
@@ -295,6 +301,24 @@ def _grade(scores: dict[str, int], team: str, other: str) -> str:
     return "P"
 
 
+def pick_price(detail: dict, team: Optional[str]) -> Optional[float]:
+    """The market's win chance for `team` when the pick locked (prediction markets, else the line)."""
+    if not team:
+        return None
+    mk = detail.get("markets") or {}
+    if mk.get("found") and (mk.get("prob") or {}).get(team):
+        return mk["prob"][team]
+    lines = detail.get("lines") or {}
+    return (lines.get("prob") or {}).get(team)
+
+
+def pretend_value(result: Optional[str], price: Optional[float]) -> float:
+    """A pretend $100 at fair odds: a win at a 60% price pays $66.67; a loss costs $100; a push or no price is $0."""
+    if result not in ("W", "L") or not price or not (0 < price < 1):
+        return 0.0
+    return 100 * (1 / price - 1) if result == "W" else -100.0
+
+
 def record_summary(session: Session, *, backtest: bool = False) -> dict[str, Any]:
     picks = session.exec(select(Pick).where(Pick.backtest == backtest, Pick.result.is_not(None))).all()
 
@@ -314,9 +338,21 @@ def record_summary(session: Session, *, backtest: bool = False) -> dict[str, Any
             "low": tally([p for p in rows if p.low_confidence]),
             "favorite": tally(with_fav, "favorite_result"),
         }
+    def value(rows: list[Pick]) -> dict[str, float]:
+        mine = fav = 0.0
+        for p in rows:
+            d = p.detail
+            mine += pretend_value(p.result, pick_price(d, p.winner))
+            if p.favorite:
+                fav += pretend_value(p.favorite_result, pick_price(d, p.favorite))
+        return {"mine": round(mine), "favorite": round(fav)}
+
+    for sport, t in by_sport.items():
+        t["value"] = value([p for p in picks if p.sport == sport])
     return {
         "overall": tally(list(picks)),
         "favorite": tally([p for p in picks if p.favorite_result], "favorite_result"),
+        "value": value(list(picks)),
         "by_sport": by_sport,
         "count": len(picks),
     }

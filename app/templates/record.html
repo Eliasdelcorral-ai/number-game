@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% set nav = 'record' %}
 {% block title %}Record · Number Game{% endblock %}
+{% macro money(v) -%}{{ '+' if v >= 0 else '−' }}${{ '{:,}'.format(v|abs) }}{%- endmacro %}
 {% macro line(t) -%}
   {{ t.w }}–{{ t.l }}{% if t.p %}–{{ t.p }}{% endif %} <span class="muted">({{ t.rate|pct(1) if t.rate is not none else '–' }})</span>
 {%- endmacro %}
@@ -13,11 +14,16 @@
     <div><span class="big">{{ live.overall.w }}–{{ live.overall.l }}</span><span class="muted">Number Game</span><span>{{ live.overall.rate|pct(1) if live.overall.rate is not none else '–' }}</span></div>
     <div><span class="big">{{ live.favorite.w }}–{{ live.favorite.l }}</span><span class="muted">Always the favorite</span><span>{{ live.favorite.rate|pct(1) if live.favorite.rate is not none else '–' }}</span></div>
   </div>
+  <p><strong>Pretend $100 a pick:</strong> {{ money(live.value.mine) }}
+    <span class="muted">· favorite every time: {{ money(live.value.favorite) }}</span></p>
+  <p class="small muted">At the market's fair price when each pick locked, so it shows whether the picks beat the price, not just the favorite.
+    For entertainment. No money is involved.</p>
   <table class="scores">
-    <thead><tr><th>Sport</th><th>All picks</th><th>Normal</th><th>Low conf.</th><th>Favorite</th></tr></thead>
+    <thead><tr><th>Sport</th><th>All picks</th><th>Normal</th><th>Low conf.</th><th>Favorite</th><th>Pretend $100</th></tr></thead>
     <tbody>
     {% for sport, t in live.by_sport.items() %}
-      <tr><td>{{ sport|upper }}</td><td>{{ line(t.picks) }}</td><td>{{ line(t.normal) }}</td><td>{{ line(t.low) }}</td><td>{{ line(t.favorite) }}</td></tr>
+      <tr><td>{{ sport|upper }}</td><td>{{ line(t.picks) }}</td><td>{{ line(t.normal) }}</td><td>{{ line(t.low) }}</td><td>{{ line(t.favorite) }}</td>
+        <td>{{ money(t.value.mine) }}</td></tr>
     {% endfor %}
     </tbody>
   </table>
@@ -29,7 +35,7 @@
 <section class="card">
   <h2>Backtests</h2>
   <p class="small muted">Picks made after the fact from data dated before kickoff, for testing. Not part of the record above.</p>
-  <p>{{ line(back.overall) }} · favorite {{ line(back.favorite) }}</p>
+  <p>{{ line(back.overall) }} · favorite {{ line(back.favorite) }} · pretend $100: {{ money(back.value.mine) }}</p>
 </section>
 {% endif %}
 <section class="card">

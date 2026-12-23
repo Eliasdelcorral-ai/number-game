@@ -42,8 +42,25 @@ def sync_schedule(session: Session) -> int:
     now = utcnow()
     for g in session.exec(select(Game).where(Game.sport == "nfl", Game.kickoff > now, Game.kickoff < now + timedelta(days=14))):
         nfl.record_schedule_snapshot(session, g)
+    refresh_elo(session)
     rescore_drafts(session)
     return n
+
+
+def refresh_elo(session: Session) -> None:
+    """Store a pre-game Elo win chance for every game of the season (see app/ratings.py)."""
+    from . import ratings
+
+    for sport in enabled_sports():
+        try:
+            table = ratings.build_table(session, sport)
+        except Exception:
+            log.exception("%s Elo table failed", sport)
+            continue
+        row = latest_analysis(session, "elo", sport) or Analysis(kind="elo", key=sport, payload_json="{}")
+        row.payload_json, row.created_at = json.dumps(table), utcnow()  # one row per sport, replaced each hour
+        session.add(row)
+        session.commit()
 
 
 DRAFT_DAYS_AHEAD = {"nfl": 8, "nba": 2}  # the games the Today page shows

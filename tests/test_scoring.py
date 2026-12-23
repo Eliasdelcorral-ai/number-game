@@ -75,3 +75,26 @@ def test_follows_a_clear_favorite_even_when_the_score_leans_the_other_way():
     # A near coin flip is left to the score.
     away.win_prob, home.win_prob = 0.48, 0.52
     assert score_game(away, home, w, "H", 0.55).winner == "A"
+
+
+def test_pretend_value():
+    from app.picks import pick_price, pretend_value
+
+    assert round(pretend_value("W", 0.6), 2) == 66.67
+    assert pretend_value("L", 0.6) == -100
+    assert pretend_value("P", 0.6) == 0 and pretend_value("W", None) == 0
+    d = {"markets": {"found": True, "prob": {"A": 0.4, "H": 0.6}}}
+    assert pick_price(d, "A") == 0.4
+    assert pick_price({"lines": {"prob": {"A": 0.3}}}, "A") == 0.3
+
+
+def test_elo_replaces_form_and_money_share_counts():
+    from app.scoring import TeamInputs, score_game
+
+    w = {"numerology": 0, "money": 50, "strength": 50}
+    away = TeamInputs(team="A", win_prob=0.5, elo_prob=0.7, elo_rating=1600, form=["L"] * 5, money_pct=70, ticket_pct=40)
+    home = TeamInputs(team="H", win_prob=0.5, elo_prob=0.3, elo_rating=1450, form=["W"] * 5, money_pct=30, ticket_pct=60,
+                      bets=[{"amount_usd": 9e6, "label": "whale bet"}])
+    r = score_game(away, home, w, None)
+    assert r.winner == "A"  # Elo and money share both lean A; H's whale bet and form aren't counted
+    assert r.scores["A"]["money"] == 35.0

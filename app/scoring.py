@@ -29,6 +29,9 @@ class TeamInputs:
     money_source: str = ""  # where the split came from, e.g. "Polymarket trades"
     line_move: Optional[float] = None  # change in implied win probability since the first snapshot
     bets: list[dict] = field(default_factory=list)  # reported single wagers on this team
+    elo_prob: Optional[float] = None  # Elo win chance before the game (app/ratings.py)
+    elo_rating: Optional[int] = None
+    spot_notes: list[str] = field(default_factory=list)  # schedule spots: rest, back-to-backs
 
 
 @dataclass
@@ -89,7 +92,14 @@ def score_game(
         for t in (away, home):
             notes[t.team]["strength"].append(f"Market win probability {t.win_prob:.0%}")
     form_w = {t.team: t.form.count("W") for t in (away, home)}
-    if away.form or home.form:
+    if away.elo_prob is not None and home.elo_prob is not None:
+        # Elo replaces last-5 form: in replays it called winners better (reports/strength_tuning.md).
+        strength_parts.append((0.2, away.elo_prob))
+        for t in (away, home):
+            notes[t.team]["strength"].append(f"Elo rating {t.elo_rating}: {t.elo_prob:.0%} win chance")
+            notes[t.team]["strength"] += t.spot_notes
+            notes[t.team]["strength"].append(f"Last {len(t.form)}: {'-'.join(t.form) or 'no games'} (shown, not counted)")
+    elif away.form or home.form:
         strength_parts.append((0.2, _share(form_w[away.team], form_w[home.team])))
         for t in (away, home):
             notes[t.team]["strength"].append(f"Last {len(t.form)}: {'-'.join(t.form) or 'no games'} ({form_w[t.team]} wins)")
@@ -102,26 +112,24 @@ def score_game(
     str_away = sum(w * s for w, s in strength_parts) / total_w
 
     # --- Money ---------------------------------------------------------------
+    # In the whale test (reports/whale_test.md) only the overall money share beat the market price;
+    # big single trades, money-vs-tickets and line moves did not, so they are shown but not counted.
     money_parts: list[float] = []
     if away.money_pct is not None and away.ticket_pct is not None:
-        lean = (away.money_pct - away.ticket_pct) / 100  # positive = more money than tickets on away
-        money_parts.append(_clamp(0.5 + lean))
+        money_parts.append(_clamp(away.money_pct / 100))
         for t in (away, home):
             notes[t.team]["money"].append(
-                f"{t.money_pct:.0f}% of money vs {t.ticket_pct:.0f}% of tickets ({t.money_pct - t.ticket_pct:+.0f})"
+                f"{t.money_pct:.0f}% of the money ({t.ticket_pct:.0f}% of tickets)"
                 + (f" · {t.money_source}" if t.money_source else "")
             )
     if away.line_move is not None and abs(away.line_move) >= 0.005:
-        money_parts.append(_clamp(0.5 + away.line_move * 5))
         for t in (away, home):
-            notes[t.team]["money"].append(f"Line moved {t.line_move * 100:+.1f} pts of win probability")
-    bets_away = sum(b["amount_usd"] for b in away.bets)
-    bets_home = sum(b["amount_usd"] for b in home.bets)
-    if bets_away or bets_home:
-        money_parts.append(_share(bets_away / 1e6, bets_home / 1e6))
-        for t in (away, home):
-            for b in t.bets:
-                notes[t.team]["money"].append(f"{b['label'].capitalize()}: ${b['amount_usd']:,.0f} ({b.get('sportsbook') or 'book not named'})")
+            notes[t.team]["money"].append(f"Line moved {t.line_move * 100:+.1f} pts of win probability (shown, not counted)")
+    for t in (away, home):
+        for b in t.bets:
+            notes[t.team]["money"].append(
+                f"{b['label'].capitalize()}: ${b['amount_usd']:,.0f} ({b.get('sportsbook') or 'book not named'}; shown, not counted)"
+            )
     if not money_parts:
         for t in (away, home):
             notes[t.team]["money"].append("No money signals available, so this part is split evenly")

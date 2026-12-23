@@ -65,6 +65,7 @@ def main() -> None:
         if keep and args.rescore:
             s.exec(delete(Pick))  # market trades saved by the replay (all from before each lock) stay
             s.commit()
+        jobs.refresh_elo(s)  # each game's entry uses only games finished before it
         sports = args.sports.split(",")
         games = s.exec(
             select(Game).where(Game.sport.in_(sports), Game.local_date >= args.start, Game.local_date <= args.end).order_by(Game.kickoff)
@@ -121,6 +122,9 @@ def main() -> None:
                 "numerology_lead": parts["numerology"], "money_lead": parts["money"], "strength_lead": parts["strength"],
                 "markets": "+".join(mk.get("sources") or []), "market_usd": round(mk.get("cash_total") or 0),
                 "followed_favorite": d["result"].get("followed_favorite", False),
+                "pick_price": round(picks.pick_price(d, p.winner) or 0, 3),
+                "value_usd": round(picks.pretend_value(p.result, picks.pick_price(d, p.winner)), 2),
+                "favorite_value_usd": round(picks.pretend_value(p.favorite_result, picks.pick_price(d, p.favorite)), 2) if p.favorite else "",
                 "numerology_v11_lead": "" if na == nh else (g.away if na > nh else g.home),
                 "away_prob": round(prob.get(g.away, 0), 3) if prob else "",
                 "numerology_v11_away": na, "numerology_v11_home": nh,
@@ -155,6 +159,12 @@ def write_report(rows: list[dict], label: str, args, weights: dict, follow_at: f
     for name, rs in groups:
         fav = [r for r in rs if r["favorite_result"]]
         lines.append(f"| {name} | {len(rs)} | {rec(rs)} | {rec(fav, 'favorite_result')} |")
+    lines += ["", "## Pretend $100 a pick", "", "At the market's fair price when the pick locked. For entertainment: no money is involved.", "",
+              "| | App's picks | Favorite every time |", "|---|---|---|"]
+    for name, rs in groups:
+        v = sum(r["value_usd"] for r in rs)
+        fv = sum(r["favorite_value_usd"] for r in rs if r["favorite_value_usd"] != "")
+        lines.append(f"| {name} | {'+' if v >= 0 else '-'}${abs(v):,.0f} | {'+' if fv >= 0 else '-'}${abs(fv):,.0f} |")
     lines += ["", "## By confidence", "", "| | Normal | Low confidence |", "|---|---|---|"]
     for name, rs in groups:
         lines.append(f"| {name} | {rec([r for r in rs if not r['low_confidence']])} | {rec([r for r in rs if r['low_confidence']])} |")

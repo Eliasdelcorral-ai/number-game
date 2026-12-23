@@ -69,3 +69,26 @@ def test_elo_math():
     assert round(e.rating("A", 2027) - 1500, 6) == round(before * 0.5, 6)
     g2 = HGame("nba", 2026, "y", date(2026, 1, 2), datetime(2026, 1, 2, tzinfo=timezone.utc), "A", "H", 1, 1, away_rest=1, home_rest=3)
     assert Elo(EloSettings(20, 0, 0.5, rest_pts=10, b2b_pts=60)).prob(g2) < 0.5
+
+
+def test_prune_keeps_newest_and_recent(tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    from sqlmodel import Session, SQLModel, create_engine, select
+
+    from app import jobs
+    from app.db import Analysis, utcnow
+
+    eng = create_engine(f"sqlite:///{tmp_path / 'p.db'}")
+    SQLModel.metadata.create_all(eng)
+    now = utcnow()
+    with Session(eng) as s:
+        for h in (100, 80, 60, 1):  # game A: three old copies and one recent
+            s.add(Analysis(kind="kalshi", key="A", payload_json="{}", created_at=now - timedelta(hours=h)))
+        for h in (90, 70):  # game B: only old copies; the newest must stay
+            s.add(Analysis(kind="polymarket", key="B", payload_json="{}", created_at=now - timedelta(hours=h)))
+        s.add(Analysis(kind="patterns", key="A", payload_json="{}", created_at=now - timedelta(hours=500)))
+        s.commit()
+        assert jobs.prune_snapshots(s) == 4
+        left = sorted((r.kind, r.key, round((now - r.created_at).total_seconds() / 3600)) for r in s.exec(select(Analysis)))
+        assert left == [("kalshi", "A", 1), ("patterns", "A", 500), ("polymarket", "B", 70)]

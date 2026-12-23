@@ -62,6 +62,20 @@ Run a single process (no `--workers`): live data and the pick-locking scheduler 
 | Bets | `app/scoring.py` | A reported single wager of $5M+ is a **whale bet**; $1M–$5M is a **big bet**. If none are reported, the app says so. |
 | Record | `app/picks.py` | Picks lock 15 minutes before kickoff and never change. Graded on the final, compared with always picking the favorite. Backtests are kept separate. |
 
+## Keep the record between deploys
+
+On Render's free plan the disk is wiped on every deploy and restart, so a local SQLite file loses every pick.
+Point the app at a free hosted Postgres instead:
+
+1. Sign up at [neon.tech](https://neon.tech) (free plan) and create a project in **AWS US West 2 (Oregon)**,
+   the region Render uses by default.
+2. In Neon, open **Connect** and copy the connection string (`postgresql://…neon.tech/neondb?sslmode=require…`).
+3. In Render, open the service → **Environment** → add `NG_DATABASE_URL` with that string → **Save**.
+   Render redeploys; the app creates its tables on start.
+
+`/healthz` then reports `"db": "postgresql"`. Market snapshots older than 48 hours are pruned every 6 hours
+(the newest copy for each game is kept), so the database stays well under Neon's free storage.
+
 ## Replays (backtests)
 
 `python scripts/backtest.py --start 2026-11-01 --end 2026-11-30` replays every finished game in a date range on a

@@ -12,6 +12,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.12.8"
+      - key: NG_DATABASE_URL  # a free Neon Postgres connection string; keeps picks and the Record across deploys
+        sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: ODDS_API_KEY

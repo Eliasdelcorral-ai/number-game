@@ -60,7 +60,7 @@ INJURIES = {"injuries": [{"injuries": [
 
 @pytest.fixture()
 def fake_espn(monkeypatch):
-    def get(path, params=None, ttl=0):
+    def get(path, params=None, ttl=0, store=True):
         if path == "/teams":
             return TEAMS
         if path.endswith("/schedule"):

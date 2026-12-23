@@ -49,6 +49,34 @@ def sync_schedule(session: Session, *, quick: bool = False) -> int:
     return n
 
 
+SNAPSHOT_KEEP_HOURS = 48
+PRUNED_KINDS = ("polymarket", "kalshi")
+
+
+def prune_snapshots(session: Session) -> int:
+    """Market snapshots pile up hourly (more while someone watches a game). Keep the last 48 hours
+    and the newest copy for every game; locked picks carry their own copy in their detail."""
+    from sqlmodel import delete
+
+    cutoff = utcnow() - timedelta(hours=SNAPSHOT_KEEP_HOURS)
+    rows = session.exec(
+        select(Analysis.id, Analysis.kind, Analysis.key, Analysis.created_at).where(Analysis.kind.in_(PRUNED_KINDS))
+    ).all()
+    newest: dict[tuple[str, str], tuple] = {}
+    for r in rows:
+        k = (r.kind, r.key)
+        if k not in newest or r.created_at > newest[k].created_at:
+            newest[k] = r
+    keep = {r.id for r in newest.values()}
+    doomed = [r.id for r in rows if r.id not in keep and r.created_at < cutoff]
+    for i in range(0, len(doomed), 500):
+        session.exec(delete(Analysis).where(Analysis.id.in_(doomed[i : i + 500])))
+    session.commit()
+    if doomed:
+        log.info("pruned %d old market snapshots", len(doomed))
+    return len(doomed)
+
+
 def refresh_elo(session: Session) -> None:
     """Store a pre-game Elo win chance for every game of the season (see app/ratings.py)."""
     from . import ratings
@@ -250,6 +278,7 @@ def start_scheduler():
     sched.add_job(_with_session(refresh_polymarket_upcoming), "interval", hours=1, next_run_time=now + timedelta(seconds=45))
     sched.add_job(_with_session(lock_due), "interval", minutes=5, next_run_time=now + timedelta(minutes=1))
     sched.add_job(_with_session(grade), "interval", hours=1, next_run_time=now + timedelta(minutes=2))
+    sched.add_job(_with_session(prune_snapshots), "interval", hours=6, next_run_time=now + timedelta(minutes=10))
     sched.start()
     return sched
 
@@ -257,7 +286,7 @@ def start_scheduler():
 def main(argv: list[str]) -> None:
     logging.basicConfig(level=logging.INFO)
     init_db()
-    jobs = {"sync": sync_schedule, "odds": snapshot_odds, "polymarket": refresh_polymarket_upcoming, "markets": refresh_polymarket_upcoming, "lock": lock_due, "grade": grade}
+    jobs = {"sync": sync_schedule, "odds": snapshot_odds, "polymarket": refresh_polymarket_upcoming, "markets": refresh_polymarket_upcoming, "lock": lock_due, "grade": grade, "prune": prune_snapshots}
     if len(argv) != 1 or argv[0] not in jobs:
         print(f"usage: python -m app.jobs {{{'|'.join(jobs)}}}")
         sys.exit(2)

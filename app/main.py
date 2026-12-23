@@ -142,7 +142,8 @@ def age_submit(request: Request, answer: str = Form(...), next: str = Form("/"))
 
 @app.get("/healthz")
 def healthz():
-    return {"ok": True}
+    # Says which kind of database is in use (never its address or password).
+    return {"ok": True, "db": engine.dialect.name}
 
 
 # ---------------------------------------------------------------------------

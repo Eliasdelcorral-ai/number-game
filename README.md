@@ -62,6 +62,24 @@ Run a single process (no `--workers`): live data and the pick-locking scheduler 
 | Bets | `app/scoring.py` | A reported single wager of $5M+ is a **whale bet**; $1M–$5M is a **big bet**. If none are reported, the app says so. |
 | Record | `app/picks.py` | Picks lock 15 minutes before kickoff and never change. Graded on the final, compared with always picking the favorite. Backtests are kept separate. |
 
+## Accounts and sign-in
+
+Everyone signs in before seeing the app: with email and password, or with Google. Sign-up asks people to confirm
+they are 21 or older. Passwords are hashed with scrypt; the session is a signed cookie holding only the user id;
+repeated wrong passwords lock an email or IP out for 15 minutes.
+
+The **admin** (the emails in `NG_ADMIN_EMAILS`, or the first account created if that's unset) is the only one who
+can change Settings, lock a pick early, and run the paid Claude research. Everyone else can view everything.
+
+**Turn on "Continue with Google"** (email sign-up works without it):
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project, then open
+   **APIs & Services → OAuth consent screen**: External, app name "Number Game", your support email, then
+   **Publish app** (the openid, email and profile scopes need no Google review).
+2. **APIs & Services → Credentials → Create credentials → OAuth client ID → Web application**. Under
+   **Authorized redirect URIs** add `https://number-game-jnv4.onrender.com/auth/google/callback`.
+3. Copy the client ID and secret into Render → Environment as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+
 ## Keep the record between deploys
 
 On Render's free plan the disk is wiped on every deploy and restart, so a local SQLite file loses every pick.

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
+import os
+import secrets
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Form, HTTPException, Request
@@ -14,8 +17,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlmodel import Session, select
+from starlette.middleware.sessions import SessionMiddleware
 
-from . import jobs, live
+from . import auth, jobs, live
 from .agent.client import AgentUnavailable
 from .config import DEFAULT_WEIGHTS, DISCLAIMER, HELPLINE_TEXT, HELPLINE_URL, ROOT, settings
 from .db import Analysis, Game, engine, get_session, get_weights, init_db, latest_analysis, set_weights, utcnow
@@ -25,7 +29,6 @@ from .sports.base import SPORTS, SPORTS_BY_KEY, team_name
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
-AGE_COOKIE = "ng_age_ok"
 
 # Agent runs in progress: key -> {"started": datetime, "error": str|None}
 RUNNING: dict[str, dict[str, Any]] = {}
@@ -108,36 +111,152 @@ templates.env.globals.update(
 )
 
 
-def render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
-    return templates.TemplateResponse(request, name, ctx)
+def render(request: Request, template: str, /, **ctx: Any) -> HTMLResponse:
+    ctx.setdefault("user", getattr(request.state, "user", None))
+    ctx.setdefault("is_admin", getattr(request.state, "is_admin", False))
+    return templates.TemplateResponse(request, template, ctx)
 
 
 # ---------------------------------------------------------------------------
-# 21+ gate
+# Accounts: sign in with email or Google (adults 21+ confirm at sign-up)
 # ---------------------------------------------------------------------------
 
-OPEN_PATHS = ("/age", "/static", "/healthz")
+OPEN_PATHS = ("/login", "/signup", "/auth/google", "/static", "/healthz")
+
+
+def _safe_next(path: Optional[str]) -> str:
+    """Only same-site paths, so a sign-in link can't bounce people to another site."""
+    if not path or not path.startswith("/") or path.startswith("//") or path.startswith("/\\"):
+        return "/"
+    return path
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    return fwd.split(",")[0].strip() or (request.client.host if request.client else "?")
+
+
+def _base_url(request: Request) -> str:
+    """The site's public address. Render's proxy speaks HTTPS to people and HTTP to the app."""
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    return f"{proto}://{request.url.netloc}"
 
 
 @app.middleware("http")
-async def age_gate(request: Request, call_next):
-    if not request.url.path.startswith(OPEN_PATHS) and request.cookies.get(AGE_COOKIE) != "1":
-        return RedirectResponse(f"/age?next={request.url.path}", status_code=303)
+async def require_sign_in(request: Request, call_next):
+    with Session(engine) as s:
+        user = auth.get_user(s, request.session.get("uid"))
+        request.state.user = user
+        request.state.is_admin = auth.is_admin(s, user)
+    if user is None and not request.url.path.startswith(OPEN_PATHS):
+        if request.url.path.endswith("/live"):
+            return JSONResponse({"error": "signed out"}, status_code=401)
+        nxt = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        return RedirectResponse("/login" if nxt == "/" else f"/login?{urlencode({'next': nxt})}", status_code=303)
     return await call_next(request)
 
 
-@app.get("/age", response_class=HTMLResponse)
-def age_page(request: Request, next: str = "/"):
-    return render(request, "age.html", next=next if next.startswith("/") else "/", denied=False)
+# Added after the gate, so it wraps it: the gate can read request.session.
+init_db()
+with Session(engine) as _s:
+    _SECRET = auth.session_secret(_s)
+app.add_middleware(
+    SessionMiddleware, secret_key=_SECRET, session_cookie="ng_session", max_age=60 * 60 * 24 * 30,
+    same_site="lax", https_only=bool(os.environ.get("RENDER")),
+)
 
 
-@app.post("/age")
-def age_submit(request: Request, answer: str = Form(...), next: str = Form("/")):
-    if answer != "yes":
-        return render(request, "age.html", next="/", denied=True)
-    resp = RedirectResponse(next if next.startswith("/") and not next.startswith("//") else "/", status_code=303)
-    resp.set_cookie(AGE_COOKIE, "1", max_age=60 * 60 * 24 * 30, httponly=True, samesite="lax")
-    return resp
+def _sign_in(request: Request, user, nxt: str) -> RedirectResponse:
+    request.session.clear()  # a fresh session on every sign-in
+    request.session["uid"] = user.id
+    return RedirectResponse(_safe_next(nxt), status_code=303)
+
+
+def require_admin(request: Request) -> None:
+    if not request.state.is_admin:
+        raise HTTPException(403, "Only the site's admin can do that.")
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request, next: str = "/", error: str = ""):
+    if request.state.user:
+        return RedirectResponse(_safe_next(next), status_code=303)
+    return render(request, "login.html", next=_safe_next(next), error=error, email="", has_google=settings.has_google)
+
+
+@app.post("/login", response_class=HTMLResponse)
+def login_submit(request: Request, email: str = Form(""), password: str = Form(""), next: str = Form("/")):
+    keys = (f"ip:{_client_ip(request)}", f"email:{auth.normalize_email(email)}")
+    ctx = {"next": _safe_next(next), "email": email, "has_google": settings.has_google}
+    if auth.too_many_failures(*keys):
+        return render(request, "login.html", error="Too many tries. Wait 15 minutes and try again.", **ctx)
+    try:
+        with Session(engine) as s:
+            user = auth.log_in(s, email, password)
+    except auth.AuthError as exc:
+        auth.note_failure(*keys)
+        return render(request, "login.html", error=str(exc), **ctx)
+    auth.clear_failures(keys[1])
+    return _sign_in(request, user, next)
+
+
+@app.get("/signup", response_class=HTMLResponse)
+def signup_page(request: Request, next: str = "/"):
+    if request.state.user:
+        return RedirectResponse(_safe_next(next), status_code=303)
+    return render(request, "signup.html", next=_safe_next(next), error="", email="", name="", has_google=settings.has_google)
+
+
+@app.post("/signup", response_class=HTMLResponse)
+def signup_submit(
+    request: Request, email: str = Form(""), password: str = Form(""), name: str = Form(""),
+    adult: str = Form(""), next: str = Form("/"),
+):
+    ctx = {"next": _safe_next(next), "email": email, "name": name, "has_google": settings.has_google}
+    if auth.too_many_failures(f"signup:{_client_ip(request)}"):
+        return render(request, "signup.html", error="Too many tries. Wait 15 minutes and try again.", **ctx)
+    try:
+        with Session(engine) as s:
+            user = auth.sign_up(s, email, password, name, adult=adult == "yes")
+    except auth.AuthError as exc:
+        auth.note_failure(f"signup:{_client_ip(request)}")
+        return render(request, "signup.html", error=str(exc), **ctx)
+    return _sign_in(request, user, next)
+
+
+@app.post("/auth/google")
+def google_start(request: Request, adult: str = Form(""), next: str = Form("/")):
+    if not settings.has_google:
+        raise HTTPException(404, "Google sign-in isn't set up on this site yet.")
+    if adult != "yes":
+        return render(request, "signup.html", next=_safe_next(next), error="Tick \"I'm 21 or older\" first.",
+                      email="", name="", has_google=True)
+    url, pending = auth.google_start(_base_url(request) + "/auth/google/callback")
+    request.session["google"] = {**pending, "adult": adult == "yes", "next": _safe_next(next)}
+    return RedirectResponse(url, status_code=303)
+
+
+@app.get("/auth/google/callback", response_class=HTMLResponse)
+def google_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    pending = request.session.pop("google", None)
+    ctx = {"next": "/", "email": "", "has_google": settings.has_google}
+    if error:
+        return render(request, "login.html", error="Google sign-in was cancelled.", **ctx)
+    if not pending or not code or not secrets.compare_digest(state, pending.get("state", "")):
+        return render(request, "login.html", error="That sign-in link expired. Please try again.", **ctx)
+    try:
+        claims = auth.google_finish(code, _base_url(request) + "/auth/google/callback", pending)
+        with Session(engine) as s:
+            user = auth.google_user(s, claims, adult=pending.get("adult", False))
+    except auth.AuthError as exc:
+        return render(request, "login.html", error=str(exc), **ctx)
+    return _sign_in(request, user, pending.get("next", "/"))
+
+
+@app.post("/logout")
+def logout(request: Request):
+    request.session.clear()
+    return RedirectResponse("/login", status_code=303)
 
 
 @app.get("/healthz")
@@ -264,14 +383,15 @@ def _market_ctx(game: Game, detail: Optional[dict]) -> dict[str, Any]:
 
 
 @app.get("/game/{game_id}/live")
-def game_live(game_id: str, session: Session = Depends(get_session)):
+def game_live(request: Request, game_id: str, session: Session = Depends(get_session)):
     """Fresh HTML for the live parts of the game page (big money and the pick). Polled by the page."""
     game = session.get(Game, game_id)
     if not game:
         raise HTTPException(404, "Game not found")
     pick = get_pick(session, game.id) or _pick_for(session, game)  # the draft is re-scored by the live refresh
     detail = pick.detail if pick else None
-    ctx = {"game": game, "pick": pick, "detail": detail, "started": _aware(game.kickoff) <= utcnow(), **_market_ctx(game, detail)}
+    ctx = {"game": game, "pick": pick, "detail": detail, "started": _aware(game.kickoff) <= utcnow(),
+           "is_admin": request.state.is_admin, **_market_ctx(game, detail)}
     return JSONResponse(
         {
             "live": ctx["live_on"],
@@ -309,14 +429,14 @@ def game_page(request: Request, game_id: str, session: Session = Depends(get_ses
     )
 
 
-@app.post("/game/{game_id}/patterns")
+@app.post("/game/{game_id}/patterns", dependencies=[Depends(require_admin)])
 def game_patterns(game_id: str, background: BackgroundTasks, session: Session = Depends(get_session)):
     game = session.get(Game, game_id) or _404()
     _start(f"patterns:{game.id}", background, lambda s: jobs.run_patterns(s, s.get(Game, game_id)))
     return RedirectResponse(f"/game/{game_id}#patterns", status_code=303)
 
 
-@app.post("/game/{game_id}/money")
+@app.post("/game/{game_id}/money", dependencies=[Depends(require_admin)])
 def game_money(game_id: str, background: BackgroundTasks, session: Session = Depends(get_session)):
     game = session.get(Game, game_id) or _404()
 
@@ -330,7 +450,7 @@ def game_money(game_id: str, background: BackgroundTasks, session: Session = Dep
     return RedirectResponse(f"/game/{game_id}#money", status_code=303)
 
 
-@app.post("/game/{game_id}/lock")
+@app.post("/game/{game_id}/lock", dependencies=[Depends(require_admin)])
 def game_lock(game_id: str, session: Session = Depends(get_session)):
     game = session.get(Game, game_id) or _404()
     try:
@@ -365,7 +485,7 @@ def explore(request: Request, q: str = "", sport: str = "nfl", session: Session 
     return render(request, "explore.html", q=q, sport=sport, result=result, created=created, run=status)
 
 
-@app.post("/explore")
+@app.post("/explore", dependencies=[Depends(require_admin)])
 def explore_run(background: BackgroundTasks, q: str = Form(...), sport: str = Form("nfl")):
     q = q.strip()[:80]
     if not q:
@@ -406,7 +526,7 @@ def settings_page(request: Request, session: Session = Depends(get_session), sav
     return render(request, "settings.html", weights=get_weights(session), defaults=DEFAULT_WEIGHTS, error=None, saved=saved)
 
 
-@app.post("/settings", response_class=HTMLResponse)
+@app.post("/settings", response_class=HTMLResponse, dependencies=[Depends(require_admin)])
 def settings_save(
     request: Request,
     numerology: int = Form(...),

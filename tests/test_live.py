@@ -41,8 +41,9 @@ def test_live_endpoint_renders_trades(monkeypatch):
     fake = {"ready": True, "refreshing": False, "updated": datetime.now(timezone.utc), "polymarket": pm, "kalshi": ks,
             "markets": combine({"Polymarket": pm, "Kalshi": ks}, "HOU", "PHI")}
     monkeypatch.setattr(live, "snapshot", lambda g: fake)
-    monkeypatch.setattr(main, "_pick_for", lambda s, g: None)
-    c = TestClient(main.app, cookies={main.AGE_COOKIE: "1"})
+    monkeypatch.setattr(main, "_pick_for", lambda s, g, **kw: None)
+    c = TestClient(main.app)
+    c.post("/signup", data={"email": "live-test@example.com", "password": "password123", "adult": "yes"})
     d = c.get("/game/2026_16_HOU_PHI/live").json()
     assert d["live"] is True and d["pick"] is None
     html = d["bigmoney"]

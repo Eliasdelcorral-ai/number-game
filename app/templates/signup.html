@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Sign up · Number Game{% endblock %}
+{% block content %}
+<section class="card auth">
+  <h1>Create an account</h1>
+  <p class="muted">Free. Number Game never places bets or handles money.</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+  <form method="post" action="/signup" class="auth-form">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label class="check"><input type="checkbox" name="adult" value="yes" required> I'm 21 or older</label>
+    {% if has_google %}
+    {# Same form, so the one 21+ box counts for Google too; the server checks it again. #}
+    <button class="btn google" formaction="/auth/google" formnovalidate><span class="g" aria-hidden="true">G</span> Sign up with Google</button>
+    <p class="or"><span>or with email</span></p>
+    {% endif %}
+    <label><span>Name <span class="muted">(optional)</span></span> <input name="name" value="{{ name }}" autocomplete="name" maxlength="80"></label>
+    <label><span>Email</span> <input type="email" name="email" value="{{ email }}" autocomplete="email" required></label>
+    <label><span>Password <span class="muted">(8+ characters)</span></span>
+      <input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
+    <button class="btn primary">Create account</button>
+  </form>
+  <p class="center">Already have an account? <a href="/login{{ '?next=' ~ (next|urlencode) if next != '/' }}">Sign in</a></p>
+</section>
+{% endblock %}

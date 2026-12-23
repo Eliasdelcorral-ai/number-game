@@ -11,14 +11,23 @@
 <body>
   <header class="top">
     <a class="brand" href="/"><span class="brand-num">#</span>Number Game</a>
+    {% if user %}
+    <form method="post" action="/logout" class="who">
+      <span class="muted" title="{{ user.email }}">{{ user.name or user.email }}</span>
+      <button class="link">Sign out</button>
+    </form>
+    {% else %}
     <span class="age-badge" title="Adults 21 and over only">21+</span>
+    {% endif %}
   </header>
+  {% if user %}
   <nav class="tabs" aria-label="Main">
     <a href="/" class="{{ 'on' if nav == 'today' }}">Today</a>
     <a href="/explore" class="{{ 'on' if nav == 'explore' }}">Explorer</a>
     <a href="/record" class="{{ 'on' if nav == 'record' }}">Record</a>
     <a href="/settings" class="{{ 'on' if nav == 'settings' }}">Settings</a>
   </nav>
+  {% endif %}
   <main>
     {% block content %}{% endblock %}
   </main>

@@ -115,14 +115,23 @@ input, select { background: #0f1317; color: var(--text); border: 1px solid var(-
 .pick-list { list-style: none; padding: 0; }
 .pick-list a { display: flex; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); text-decoration: none; color: inherit; flex-wrap: wrap; }
 
-.gate { margin-top: 30px; text-align: center; }
-.gate-buttons { display: grid; gap: 10px; margin-top: 16px; }
+.auth { margin-top: 24px; max-width: 420px; margin-left: auto; margin-right: auto; }
+.auth-form { display: grid; gap: 12px; margin: 14px 0; }
+.auth-form label { display: grid; gap: 4px; }
+.auth-form label.check { display: flex; align-items: center; gap: 10px; }
+.auth-form label.check input { min-height: 0; width: 20px; height: 20px; accent-color: var(--accent); }
+.btn.google { background: #fff; color: #1f1f1f; border-color: #dadce0; display: flex; align-items: center; justify-content: center; gap: 10px; }
+.btn.google .g { font-weight: 800; color: #4285f4; }
+.or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: .85rem; margin: 6px 0; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.who { display: flex; align-items: center; gap: 10px; font-size: .85rem; min-width: 0; }
+.who span { max-width: 45vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.link { background: none; border: 0; color: #7cc4ff; padding: 4px 0; font: inherit; cursor: pointer; }
 .foot { max-width: 720px; margin: 0 auto; padding: 16px 16px 28px; border-top: 1px solid var(--line); color: var(--muted); font-size: .85rem; text-align: center; }
 .foot p { margin: .3rem 0; }
 
 @media (min-width: 640px) {
   .explore-form input { flex: 3 1 auto; }
-  .gate-buttons { grid-template-columns: 1fr 1fr; }
 }
 
 .live-line { display: flex; align-items: center; gap: 6px; font-size: .85rem; color: var(--muted); margin: 0 0 8px; flex-wrap: wrap; }

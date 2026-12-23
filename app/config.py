@@ -35,6 +35,14 @@ class Settings:
     anthropic_api_key: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_API_KEY", ""), repr=False)
     odds_api_key: str = field(default_factory=lambda: os.environ.get("ODDS_API_KEY", ""), repr=False)
     model: str = field(default_factory=lambda: os.environ.get("NG_MODEL", "claude-sonnet-5-6"))
+    # Sign in with Google: an OAuth client from Google Cloud (see README). Without it, only email sign-up shows.
+    google_client_id: str = field(default_factory=lambda: os.environ.get("GOOGLE_CLIENT_ID", ""))
+    google_client_secret: str = field(default_factory=lambda: os.environ.get("GOOGLE_CLIENT_SECRET", ""), repr=False)
+    # Signs the session cookie. If unset, a random one is made once and kept in the database.
+    session_secret: str = field(default_factory=lambda: os.environ.get("NG_SESSION_SECRET", ""), repr=False)
+    # Comma-separated emails that may change Settings, lock picks and run paid research.
+    # If unset, the first account created is the admin.
+    admin_emails: str = field(default_factory=lambda: os.environ.get("NG_ADMIN_EMAILS", ""))
     database_url: str = field(
         default_factory=lambda: os.environ.get("NG_DATABASE_URL", f"sqlite:///{ROOT / 'data' / 'number_game.db'}")
     )
@@ -49,6 +57,10 @@ class Settings:
     # When the markets give the favorite at least this win chance, the pick follows the favorite;
     # below it (near coin flips), the Pick Score decides. 0 turns the rule off.
     follow_favorite_at: float = 0.55
+
+    @property
+    def has_google(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret)
 
     @property
     def has_claude(self) -> bool:

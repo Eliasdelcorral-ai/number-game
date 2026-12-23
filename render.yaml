@@ -14,6 +14,14 @@ services:
         value: "3.12.8"
       - key: NG_DATABASE_URL  # a free Neon Postgres connection string; keeps picks and the Record across deploys
         sync: false
+      - key: NG_SESSION_SECRET  # signs the sign-in cookie
+        generateValue: true
+      - key: NG_ADMIN_EMAILS  # your email: only you can change Settings, lock picks and run paid research
+        sync: false
+      - key: GOOGLE_CLIENT_ID  # "Continue with Google" (see README); email sign-up works without it
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: ODDS_API_KEY

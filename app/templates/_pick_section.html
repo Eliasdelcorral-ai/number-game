@@ -34,6 +34,6 @@
     {% else %}This pick was never locked, so it is not graded.{% endif %}
   </p>
   {% if not pick.locked and not started %}
-  <form method="post" action="/game/{{ game.id }}/lock"><button class="btn">Lock this pick now</button></form>
+  {% if is_admin %}<form method="post" action="/game/{{ game.id }}/lock"><button class="btn">Lock this pick now</button></form>{% endif %}
   {% endif %}
   <p class="disclaimer">{{ DISCLAIMER }}</p>

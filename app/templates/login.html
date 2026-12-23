@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Sign in · Number Game{% endblock %}
+{% block content %}
+<section class="card auth">
+  <h1>Sign in</h1>
+  <p class="muted">Number Game studies numerology in sports for fun. {{ DISCLAIMER }}</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+  {% if has_google %}
+  <form method="post" action="/auth/google" class="auth-form">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label class="check"><input type="checkbox" name="adult" value="yes" required> I'm 21 or older</label>
+    <button class="btn google"><span class="g" aria-hidden="true">G</span> Continue with Google</button>
+  </form>
+  <p class="or"><span>or</span></p>
+  {% endif %}
+
+  <form method="post" action="/login" class="auth-form">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label>Email <input type="email" name="email" value="{{ email }}" autocomplete="email" required></label>
+    <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+    <button class="btn primary">Sign in</button>
+  </form>
+  <p class="center">New here? <a href="/signup{{ '?next=' ~ (next|urlencode) if next != '/' }}">Create an account</a></p>
+</section>
+{% endblock %}

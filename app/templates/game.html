@@ -64,10 +64,12 @@
   {% elif not (run_patterns and not run_patterns.done) %}
     <p class="muted">No patterns yet for this game.</p>
   {% endif %}
+  {% if is_admin %}
   <form method="post" action="/game/{{ game.id }}/patterns">
     <button class="btn" {{ 'disabled' if not settings_public.has_claude }}>{{ 'Refresh patterns' if patterns else 'Find patterns' }}</button>
     {% if not settings_public.has_claude %}<span class="small muted">Needs ANTHROPIC_API_KEY on the server.</span>{% endif %}
   </form>
+  {% endif %}
 </section>
 
 <section class="card" id="bigmoney">
@@ -125,9 +127,11 @@
     <p class="muted">Betting splits and big-bet reports have not been searched yet.</p>
   {% endif %}
   {% if not started %}
+  {% if is_admin %}
   <form method="post" action="/game/{{ game.id }}/money">
     <button class="btn" {{ 'disabled' if not settings_public.has_claude }}>{{ 'Refresh money signals' if money else 'Search money signals' }}</button>
   </form>
+  {% endif %}
   {% endif %}
 </section>
 

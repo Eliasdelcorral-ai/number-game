@@ -11,8 +11,9 @@
     <select name="sport" aria-label="Sport">
       {% for s in SPORTS %}<option value="{{ s.key }}" {{ 'selected' if s.key == sport }}>{{ s.name }}</option>{% endfor %}
     </select>
-    <button class="btn primary" {{ 'disabled' if not settings_public.has_claude }}>Explore</button>
+    <button class="btn primary" {{ 'disabled' if not (settings_public.has_claude and is_admin) }}>Explore</button>
   </form>
+  {% if settings_public.has_claude and not is_admin %}<p class="small muted">Only the site's admin can run new searches (they use the paid Claude key).</p>{% endif %}
   {% if not settings_public.has_claude %}<p class="small muted">Needs ANTHROPIC_API_KEY on the server.</p>{% endif %}
 </section>
 {% if run and not run.done %}

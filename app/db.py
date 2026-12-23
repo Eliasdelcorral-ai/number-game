@@ -124,6 +124,19 @@ class Pick(SQLModel, table=True):
         return self.locked_at is not None
 
 
+class User(SQLModel, table=True):
+    """An account: email and password, Google, or both (linked by a Google-verified email)."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    email: str = Field(index=True, unique=True)  # stored lowercase
+    name: str = ""
+    password_hash: Optional[str] = None  # scrypt; None for Google-only accounts
+    google_sub: Optional[str] = Field(default=None, index=True, unique=True)
+    adult_confirmed_at: datetime = Field(default_factory=utcnow, sa_type=TZ)  # confirmed 21+ at sign-up
+    created_at: datetime = Field(default_factory=utcnow, sa_type=TZ)
+    last_login_at: Optional[datetime] = Field(default=None, sa_type=TZ)
+
+
 class AppSetting(SQLModel, table=True):
     key: str = Field(primary_key=True)
     value: str

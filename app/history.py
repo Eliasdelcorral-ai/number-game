@@ -133,7 +133,7 @@ def nba_games(seasons: tuple[int, ...] = (2024, 2025, 2026)) -> list[HGame]:
         else:
             seen: dict[str, dict] = {}
             for team in nba.TEAMS:
-                for ev in nba.team_schedule(team, season):
+                for ev in nba.team_schedule(team, season, store=False):  # one team at a time: big responses
                     comp = ev["competitions"][0]
                     if not comp.get("status", {}).get("type", {}).get("completed"):
                         continue

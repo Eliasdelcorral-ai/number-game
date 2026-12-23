@@ -55,7 +55,8 @@ class NBAError(RuntimeError):
     pass
 
 
-def _get(path: str, params: Optional[dict] = None, ttl: float = 1800) -> Any:
+def _get(path: str, params: Optional[dict] = None, ttl: float = 1800, store: bool = True) -> Any:
+    """GET from ESPN with an in-memory cache. store=False skips the cache (big one-off reads)."""
     key = path + "?" + json.dumps(params or {}, sort_keys=True)
     with _cache_lock:
         hit = _cache.get(key)
@@ -68,8 +69,9 @@ def _get(path: str, params: Optional[dict] = None, ttl: float = 1800) -> Any:
     if resp.status_code != 200:
         raise NBAError(f"ESPN returned {resp.status_code} for {path}")
     data = resp.json()
-    with _cache_lock:
-        _cache[key] = (time.time(), data)
+    if store:
+        with _cache_lock:
+            _cache[key] = (time.time(), data)
     return data
 
 
@@ -118,14 +120,14 @@ def _score(c: dict) -> Optional[int]:
         return None
 
 
-def team_schedule(team: str, season: int) -> list[dict]:
+def team_schedule(team: str, season: int, store: bool = True) -> list[dict]:
     """A team's regular-season and playoff games."""
     tid = team_ids().get(team)
     if not tid:
         return []
     out = []
     for stype in (2, 3):
-        data = _get(f"/teams/{tid}/schedule", {"season": season, "seasontype": stype}, ttl=1800)
+        data = _get(f"/teams/{tid}/schedule", {"season": season, "seasontype": stype}, ttl=1800, store=store)
         out.extend(data.get("events") or [])
     return out
 
@@ -140,7 +142,7 @@ def sync_games(session: Session, season: Optional[int] = None) -> int:
     season = season or current_season()
     seen: dict[str, dict] = {}
     for team in TEAMS:
-        for ev in team_schedule(team, season):
+        for ev in team_schedule(team, season, store=False):  # not cached: 60 big responses an hour
             seen[ev["id"]] = ev
     n = 0
     for ev in seen.values():

@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI):
     with Session(engine) as s:
         if not s.exec(select(Game).limit(1)).first():
             try:
-                jobs.sync_schedule(s)
+                jobs.sync_schedule(s, quick=True)  # Elo and drafts follow in the background
             except Exception:
                 log.exception("initial schedule sync failed")
     sched = jobs.start_scheduler() if settings.scheduler else None

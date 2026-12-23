@@ -29,8 +29,9 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def sync_schedule(session: Session) -> int:
-    """Games and scores for every enabled sport. One sport failing doesn't stop the others."""
+def sync_schedule(session: Session, *, quick: bool = False) -> int:
+    """Games and scores for every enabled sport. One sport failing doesn't stop the others.
+    quick=True (app startup) skips Elo and draft re-scoring; the scheduler's first run does them."""
     n = 0
     for sport in enabled_sports():
         mod = adapter(sport)
@@ -42,8 +43,9 @@ def sync_schedule(session: Session) -> int:
     now = utcnow()
     for g in session.exec(select(Game).where(Game.sport == "nfl", Game.kickoff > now, Game.kickoff < now + timedelta(days=14))):
         nfl.record_schedule_snapshot(session, g)
-    refresh_elo(session)
-    rescore_drafts(session)
+    if not quick:
+        refresh_elo(session)
+        rescore_drafts(session)
     return n
 
 

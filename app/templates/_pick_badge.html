@@ -5,6 +5,8 @@
   <div class="pick-line">
     <span class="pick-label">Pick</span>
     <strong class="pick-team">{{ pick.winner|team(game.sport) }}</strong>
+    {% set t = tier(pick) %}
+    {% if t %}<span class="chip {{ t.key }}" title="Markets gave {{ pick.winner }} a {{ t.price|pct(0) }} win chance. Picks like this won {{ t.won }} of {{ t.games }} in testing.">{{ t.label }} · won {{ t.rate|pct(0) }} in testing</span>{% endif %}
     {% if pick.low_confidence %}<span class="chip warn">Low confidence</span>{% endif %}
     {% if pick.tiebreak %}<span class="chip">Tiebreak: favorite</span>{% endif %}
     {% if pick.locked %}<span class="chip lock">Locked</span>{% elif game.kickoff and not started %}<span class="chip muted">Draft</span>{% endif %}

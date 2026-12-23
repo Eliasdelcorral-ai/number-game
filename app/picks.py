@@ -11,7 +11,7 @@ from typing import Any, Optional
 from sqlmodel import Session, select
 
 from .agent.research import money_inputs
-from .config import DISCLAIMER, settings
+from .config import DISCLAIMER, PICK_TIERS, settings
 from .db import Analysis, Game, Pick, get_weights, latest_analysis, utcnow
 from .numerology import RULES_VERSION, date_number, record_number, reduce_number, score_team, zodiac
 from .scoring import PickResult, TeamInputs, score_game
@@ -312,6 +312,20 @@ def pick_price(detail: dict, team: Optional[str]) -> Optional[float]:
     return (lines.get("prob") or {}).get(team)
 
 
+def pick_tier(pick: Any) -> Optional[dict[str, Any]]:
+    """"Very strong" / "Strong" label for a pick, from the market's win chance for the picked team
+    when the pick was made, with that tier's tested win rate. None below the lowest tier."""
+    if not pick or not getattr(pick, "winner", None):
+        return None
+    price = pick_price(pick.detail or {}, pick.winner)
+    if price is None:
+        return None
+    for t in PICK_TIERS:
+        if price >= t["min_prob"]:
+            return {**t, "price": price, "rate": t["won"] / t["games"]}
+    return None
+
+
 def pretend_value(result: Optional[str], price: Optional[float]) -> float:
     """A pretend $100 at fair odds: a win at a 60% price pays $66.67; a loss costs $100; a push or no price is $0."""
     if result not in ("W", "L") or not price or not (0 < price < 1):
@@ -349,10 +363,15 @@ def record_summary(session: Session, *, backtest: bool = False) -> dict[str, Any
 
     for sport, t in by_sport.items():
         t["value"] = value([p for p in picks if p.sport == sport])
+    tiers = []
+    for t in PICK_TIERS:
+        rows = [p for p in picks if (pt := pick_tier(p)) and pt["key"] == t["key"]]
+        tiers.append({**t, "tested": t["won"] / t["games"], "live": tally(rows)})
     return {
         "overall": tally(list(picks)),
         "favorite": tally([p for p in picks if p.favorite_result], "favorite_result"),
         "value": value(list(picks)),
+        "tiers": tiers,
         "by_sport": by_sport,
         "count": len(picks),
     }

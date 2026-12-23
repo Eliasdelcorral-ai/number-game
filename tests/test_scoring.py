@@ -98,3 +98,19 @@ def test_elo_replaces_form_and_money_share_counts():
     r = score_game(away, home, w, None)
     assert r.winner == "A"  # Elo and money share both lean A; H's whale bet and form aren't counted
     assert r.scores["A"]["money"] == 35.0
+
+
+def test_pick_tiers():
+    from types import SimpleNamespace
+
+    from app.picks import pick_tier
+
+    def pick(p_win):
+        return SimpleNamespace(winner="A", detail={"markets": {"found": True, "prob": {"A": p_win, "H": 1 - p_win}}})
+
+    assert pick_tier(pick(0.86))["key"] == "very_strong"
+    assert pick_tier(pick(0.80))["key"] == "very_strong"
+    t = pick_tier(pick(0.77))
+    assert t["key"] == "strong" and round(t["rate"], 3) == 0.753
+    assert pick_tier(pick(0.74)) is None
+    assert pick_tier(SimpleNamespace(winner="A", detail={})) is None and pick_tier(None) is None

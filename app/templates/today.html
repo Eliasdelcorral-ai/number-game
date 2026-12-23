@@ -12,6 +12,24 @@
 {% elif not sections %}
   <section class="card"><p class="muted">No {{ sport.name }} games in the next week.</p></section>
 {% endif %}
+{% set strong = namespace(items=[]) %}
+{% for title, items in sections %}{% for it in items %}
+  {% if not it.started and tier(it.pick) %}{% set strong.items = strong.items + [it] %}{% endif %}
+{% endfor %}{% endfor %}
+{% if strong.items %}
+<section class="card strongest">
+  <h2>Strongest picks</h2>
+  <ul class="strong-list">
+    {% for it in strong.items|sort(attribute='game.kickoff') %}{% set t = tier(it.pick) %}
+      <li><a href="/game/{{ it.game.id }}"><strong>{{ it.pick.winner|team(it.game.sport) }}</strong>
+        <span class="muted">{{ it.game.away }} @ {{ it.game.home }} · {{ it.game.kickoff|et }}</span>
+        <span class="chip {{ t.key }}">{{ t.label }} · won {{ t.rate|pct(0) }} in testing</span></a></li>
+    {% endfor %}
+  </ul>
+  <p class="small muted">Games where the markets give the pick 75% or more. In testing on every game Oct 1–Dec 22, 2026,
+    very strong picks (80%+) won 89% and strong picks (75–80%) won 75%. Upsets still happen. {{ DISCLAIMER }}</p>
+</section>
+{% endif %}
 {% for title, items in sections %}
   <h2 class="section">{{ title }}</h2>
   {% for it in items %}

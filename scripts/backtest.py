@@ -165,6 +165,13 @@ def write_report(rows: list[dict], label: str, args, weights: dict, follow_at: f
         v = sum(r["value_usd"] for r in rs)
         fv = sum(r["favorite_value_usd"] for r in rs if r["favorite_value_usd"] != "")
         lines.append(f"| {name} | {'+' if v >= 0 else '-'}${abs(v):,.0f} | {'+' if fv >= 0 else '-'}${abs(fv):,.0f} |")
+    lines += ["", "## By pick strength", "", "The market's win chance for the picked team when the pick was made.", "",
+              "| | Very strong (80%+) | Strong (75–80%) | Others |", "|---|---|---|---|"]
+    for name, rs in groups:
+        vs = [r for r in rs if r["pick_price"] and r["pick_price"] >= 0.80]
+        st = [r for r in rs if r["pick_price"] and 0.75 <= r["pick_price"] < 0.80]
+        rest = [r for r in rs if not r["pick_price"] or r["pick_price"] < 0.75]
+        lines.append(f"| {name} | {rec(vs) if vs else '–'} | {rec(st) if st else '–'} | {rec(rest) if rest else '–'} |")
     lines += ["", "## By confidence", "", "| | Normal | Low confidence |", "|---|---|---|"]
     for name, rs in groups:
         lines.append(f"| {name} | {rec([r for r in rs if not r['low_confidence']])} | {rec([r for r in rs if r['low_confidence']])} |")

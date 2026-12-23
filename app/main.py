@@ -23,7 +23,7 @@ from . import auth, jobs, live
 from .agent.client import AgentUnavailable
 from .config import DEFAULT_WEIGHTS, DISCLAIMER, HELPLINE_TEXT, HELPLINE_URL, ROOT, settings
 from .db import Analysis, Game, engine, get_session, get_weights, init_db, latest_analysis, set_weights, utcnow
-from .picks import PickClosed, get_pick, lock_pick, record_summary, upsert_pick
+from .picks import PickClosed, get_pick, lock_pick, pick_tier, record_summary, upsert_pick
 from .sources import markets
 from .sports.base import SPORTS, SPORTS_BY_KEY, team_name
 
@@ -107,6 +107,7 @@ templates.env.globals.update(
     HELPLINE_TEXT=HELPLINE_TEXT,
     HELPLINE_URL=HELPLINE_URL,
     SPORTS=SPORTS,
+    tier=pick_tier,
     settings_public={"model": settings.model, "has_claude": settings.has_claude, "has_odds": settings.has_odds},
 )
 

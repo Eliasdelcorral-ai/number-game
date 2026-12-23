@@ -18,6 +18,8 @@
     <span class="muted">· favorite every time: {{ money(live.value.favorite) }}</span></p>
   <p class="small muted">At the market's fair price when each pick locked, so it shows whether the picks beat the price, not just the favorite.
     For entertainment. No money is involved.</p>
+  <p class="small"><strong>By pick strength:</strong>
+    {% for t in live.tiers %}{{ t.label }}s {{ line(t.live) }} <span class="muted">(tested {{ t.tested|pct(0) }})</span>{{ ' · ' if not loop.last }}{% endfor %}</p>
   <table class="scores">
     <thead><tr><th>Sport</th><th>All picks</th><th>Normal</th><th>Low conf.</th><th>Favorite</th><th>Pretend $100</th></tr></thead>
     <tbody>

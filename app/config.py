@@ -83,6 +83,14 @@ HELPLINE_URL = "https://www.ncpgambling.org/help-treatment/"
 # of the settings tried (67.8%, against 64.7% for 45/35/20).
 DEFAULT_WEIGHTS = {"numerology": 34, "money": 33, "strength": 33}
 
+# Pick strength labels, by the market's win chance for the picked team when the pick is made.
+# "won"/"games" are from the replay of every NFL and NBA game Oct 1 - Dec 22, 2026 (reports/backtest_2026-*.md; picks made
+# 15 minutes before start, graded on the final score). Highest tier first.
+PICK_TIERS = (
+    {"key": "very_strong", "label": "Very strong pick", "min_prob": 0.80, "won": 75, "games": 84},
+    {"key": "strong", "label": "Strong pick", "min_prob": 0.75, "won": 55, "games": 73},
+)
+
 # Bet-size thresholds for reported single wagers.
 WHALE_BET_USD = 5_000_000
 BIG_BET_USD = 1_000_000

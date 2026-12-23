@@ -63,6 +63,11 @@ h4 { margin: .8rem 0 .2rem; }
 .chip.unverified { background: #3a1717; color: #fca5a5; }
 .chip.whale { background: #3b0764; color: #e9d5ff; }
 .chip.big { background: #1e3a8a; color: #bfdbfe; }
+.chip.very_strong { background: #14532d; color: #bbf7d0; }
+.chip.strong { background: #1e3a2f; color: #86efac; }
+.strongest { border-color: #1f5135; }
+.strong-list { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 8px; }
+.strong-list a { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--text); text-decoration: none; }
 .res-W { background: #0f2d22; color: var(--good); }
 .res-L { background: #3a1717; color: #fca5a5; }
 .res-P { background: #26313b; }

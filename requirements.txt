@@ -8,3 +8,4 @@ anthropic>=2.20
 apscheduler>=3.10,<4
 python-multipart>=0.0.9
 tzdata
+lunardate>=0.2

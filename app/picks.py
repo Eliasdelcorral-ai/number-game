@@ -13,7 +13,7 @@ from sqlmodel import Session, select
 from .agent.research import money_inputs
 from .config import DISCLAIMER, settings
 from .db import Analysis, Game, Pick, get_weights, latest_analysis, utcnow
-from .numerology import RULES_VERSION, date_number, record_number, reduce_number, score_team
+from .numerology import RULES_VERSION, date_number, record_number, reduce_number, score_team, zodiac
 from .scoring import PickResult, TeamInputs, score_game
 from .sources import markets, odds_api
 from .sports.base import adapter, team_name
@@ -68,6 +68,9 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
     sport = adapter(game.sport)
     ctxs = {side: sport.team_context(game, side) for side in ("away", "home")}
     num = {side: score_team(ctxs[side].numbers(), gdate) for side in ctxs}
+    # Rules 1.1 (name numbers, life paths, Chinese zodiac) are worked out alongside but not counted
+    # until a replay shows whether they help. They are stored so the replay can compare.
+    num_next = {side: score_team(ctxs[side].numbers(), gdate, "1.1") for side in ctxs}
     lines = odds_api.line_view(session, game, as_of)
     money_payload = money_payload_as_of(session, game, as_of) if use_money else None
     money = money_inputs(money_payload, game.away, game.home)
@@ -123,7 +126,7 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
             line_move=move[t] if move else None,
             bets=bets[t],
         )
-    result = score_game(inputs["away"], inputs["home"], weights, favorite)
+    result = score_game(inputs["away"], inputs["home"], weights, favorite, settings.follow_favorite_at)
 
     matchup = {}
     for side, ctx in ctxs.items():
@@ -147,6 +150,12 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
         "game_id": game.id,
         "weights": weights,
         "rules_version": RULES_VERSION,
+        "follow_favorite_at": settings.follow_favorite_at,
+        "numerology_next": {
+            ctxs[side].team: {"raw": num_next[side].raw, "lines": [l for l in num_next[side].lines if l not in num[side].lines]}
+            for side in ctxs
+        },
+        "zodiac": "{} {}".format(*zodiac(gdate)),
         "as_of": (as_of or utcnow()).isoformat(),
         "date_number": {"date": game.local_date, "value": dn.value, "explain": dn.explain(), "meaning": dn.meaning},
         "matchup": matchup,
@@ -167,6 +176,7 @@ def analyze_game(session: Session, game: Game, *, as_of: Optional[datetime] = No
             "scores": result.scores,
             "low_confidence": result.low_confidence,
             "tiebreak": result.tiebreak,
+            "followed_favorite": result.followed_favorite,
             "gap": result.gap,
             "reasons": result.reasons,
             "part_notes": result.part_notes,

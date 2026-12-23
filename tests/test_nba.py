@@ -69,6 +69,10 @@ def fake_espn(monkeypatch):
             return {"events": [board_event()] if params["dates"] == FUTURE.astimezone(nba.ET).strftime("%Y%m%d") else []}
         if path == "/injuries":
             return INJURIES
+        if path.endswith("/roster"):
+            return {"athletes": [{"displayName": "Anthony Davis", "dateOfBirth": "1993-03-11T08:00Z"}]}
+        if path == "/summary":
+            return {"boxscore": {"players": []}}
         raise AssertionError(path)
 
     monkeypatch.setattr(nba, "_get", get)

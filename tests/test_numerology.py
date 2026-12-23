@@ -49,3 +49,22 @@ def test_score_team_is_deterministic_and_fixed():
     b = score_team(nums, date(2026, 12, 19))
     assert a.raw == b.raw == 7  # 14->5 (+3), 11 master (+1), 23->5 (+3)
     assert a.lines == b.lines
+
+
+def test_rules_11_name_life_path_and_zodiac():
+    from app.numerology import life_path, name_number, zodiac, zodiac_harmony
+
+    assert name_number("Los Angeles Lakers").value == 4
+    assert life_path(date(1983, 12, 2)).value == 8
+    # Chinese New Year 2026 was Feb 17: Feb 16 is still the Snake year.
+    assert zodiac(date(2026, 2, 16)) == ("Wood", "Snake")
+    assert zodiac(date(2026, 12, 22)) == ("Fire", "Horse")
+    assert zodiac_harmony("Tiger", "Horse") and not zodiac_harmony("Rat", "Horse")
+
+
+def test_rules_10_ignore_the_11_inputs():
+    t = TeamNumbers("X", name="Los Angeles Lakers", births=[("A", date(1983, 12, 2))])
+    d = date(2026, 12, 22)  # date number 8, Fire Horse year
+    assert score_team(t, d).raw == 0
+    r = score_team(t, d, "1.1")
+    assert r.raw == 3 and "life path is 8" in r.lines[0]

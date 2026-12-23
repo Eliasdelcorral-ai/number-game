@@ -61,3 +61,17 @@ def test_bet_thresholds():
     assert bet_class(4_999_999) == "big bet"
     assert bet_class(1_000_000) == "big bet"
     assert bet_class(999_999) is None
+
+
+def test_follows_a_clear_favorite_even_when_the_score_leans_the_other_way():
+    from app.scoring import TeamInputs, score_game
+
+    away = TeamInputs(team="A", numerology_raw=9, numerology_lines=[], win_prob=0.30)
+    home = TeamInputs(team="H", numerology_raw=0, numerology_lines=[], win_prob=0.70)
+    w = {"numerology": 100, "money": 0, "strength": 0}
+    assert score_game(away, home, w, "H").winner == "A"
+    r = score_game(away, home, w, "H", 0.55)
+    assert r.winner == "H" and r.followed_favorite and r.low_confidence
+    # A near coin flip is left to the score.
+    away.win_prob, home.win_prob = 0.48, 0.52
+    assert score_game(away, home, w, "H", 0.55).winner == "A"

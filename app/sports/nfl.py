@@ -22,6 +22,7 @@ from sqlmodel import Session, select
 from ..config import settings
 from ..db import Game, OddsSnapshot, utcnow
 from ..numerology import TeamNumbers
+from .nfl_teams import full_name
 
 log = logging.getLogger(__name__)
 
@@ -161,6 +162,7 @@ class KeyPlayer:
     position: str
     jersey: Optional[int]
     note: str
+    birth_date: Optional[str] = None  # YYYY-MM-DD
 
 
 @dataclass
@@ -175,6 +177,7 @@ class InjuryLine:
 @dataclass
 class TeamContext:
     team: str
+    team_name: str = ""
     wins: int = 0
     losses: int = 0
     ties: int = 0
@@ -198,6 +201,8 @@ class TeamContext:
         return TeamNumbers(
             team=self.team,
             jerseys=[(p.name, p.jersey) for p in self.key_players if p.jersey is not None],
+            name=self.team_name,
+            births=[(p.name, date.fromisoformat(p.birth_date[:10])) for p in self.key_players if p.birth_date],
             wins=self.wins,
             losses=self.losses,
             ties=self.ties,
@@ -228,7 +233,7 @@ def _roster_index(season: int) -> dict[str, dict[str, str]]:
 
 def team_context(game: Game, side: str) -> TeamContext:
     team = game.home if side == "home" else game.away
-    ctx = TeamContext(team=team)
+    ctx = TeamContext(team=team, team_name=full_name(team))
 
     results = _results_before(team, game)
     ctx.wins, ctx.losses, ctx.ties = results.count("W"), results.count("L"), results.count("T")
@@ -250,7 +255,7 @@ def team_context(game: Game, side: str) -> TeamContext:
     qb_id = game.home_qb_id if side == "home" else game.away_qb_id
     if qb_id and qb_id in roster:
         r = roster[qb_id]
-        ctx.key_players.append(KeyPlayer(r["full_name"], "QB", jersey_for(qb_id), "listed starting QB"))
+        ctx.key_players.append(KeyPlayer(r["full_name"], "QB", jersey_for(qb_id), "listed starting QB", r.get("birth_date") or None))
 
     # Top two skill players by scrimmage yards in games before this week.
     totals: dict[str, list] = {}
@@ -264,7 +269,9 @@ def team_context(game: Game, side: str) -> TeamContext:
         t = totals.setdefault(r["player_id"], [r["player_display_name"], r["position"], 0])
         t[2] += yards
     for pid, (name, pos, yards) in sorted(totals.items(), key=lambda kv: -kv[1][2])[:2]:
-        ctx.key_players.append(KeyPlayer(name, pos, jersey_for(pid), f"{yards} scrimmage yards this season"))
+        ctx.key_players.append(
+            KeyPlayer(name, pos, jersey_for(pid), f"{yards} scrimmage yards this season", roster.get(pid, {}).get("birth_date") or None)
+        )
 
     key_names = {p.name for p in ctx.key_players}
     for r in load_csv("injuries", game.season):

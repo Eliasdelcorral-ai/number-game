@@ -26,6 +26,7 @@ from sqlmodel import Session, select
 
 from ..db import Analysis, Game, OddsSnapshot, engine, utcnow
 from .nba_teams import TEAMS, from_espn
+from .nba_teams import full_name as nba_full_name
 from .nfl import InjuryLine, KeyPlayer, TeamContext, record_schedule_snapshot
 
 log = logging.getLogger(__name__)
@@ -292,7 +293,7 @@ def _saved_as_of(kind: str, team: str, as_of: datetime) -> tuple[Optional[dict],
 
 def team_context(game: Game, side: str) -> TeamContext:
     team = game.home if side == "home" else game.away
-    ctx = TeamContext(team=team, sources=dict(SOURCE_PAGES))
+    ctx = TeamContext(team=team, team_name=nba_full_name(team), sources=dict(SOURCE_PAGES))
     kickoff = _aware(game.kickoff)
 
     # Results come from the games the sync already stored, so this needs no network.
@@ -324,14 +325,21 @@ def team_context(game: Game, side: str) -> TeamContext:
     # one, so a past game the app never saw gets no jersey numbers rather than borrowed ones.
     leaders, _, before = _saved_as_of("nba_leaders", team, kickoff)
     if not before:
-        leaders = None
+        # Never use a copy saved after the game. Rebuild the leaders from the box scores of
+        # the team's games before this one instead.
+        try:
+            leaders = {"leaders": box_leaders(team, game.season, kickoff)}
+        except NBAError:
+            log.exception("could not rebuild leaders for %s", team)
+            leaders = None
+    births = birth_dates(team)
     seen = set()
     for p in (leaders or {}).get("leaders", []):
         if p["name"] in seen:
             continue
         seen.add(p["name"])
         note = f"team leader in {p['stat']} ({p['value']})"
-        ctx.key_players.append(KeyPlayer(p["name"], p.get("position", ""), p.get("jersey"), note))
+        ctx.key_players.append(KeyPlayer(p["name"], p.get("position", ""), p.get("jersey"), note, births.get(p["name"])))
         if len(ctx.key_players) == 3:
             break
 
@@ -342,6 +350,79 @@ def team_context(game: Game, side: str) -> TeamContext:
             if i["status"] in INJURY_STATUSES:
                 ctx.injuries.append(InjuryLine(i["name"], i["position"], i["status"], i["injury"], i["name"] in key_names))
     return ctx
+
+
+def birth_dates(team: str) -> dict[str, str]:
+    """Player name -> birth date (YYYY-MM-DD) from the current roster. Birth dates never change,
+    so using today's roster for a past game leaks nothing; traded players are simply missing."""
+    tid = team_ids().get(team)
+    if not tid:
+        return {}
+    try:
+        data = _get(f"/teams/{tid}/roster", ttl=86400)
+    except NBAError:
+        return {}
+    return {a["displayName"]: a["dateOfBirth"][:10] for a in data.get("athletes") or [] if a.get("displayName") and a.get("dateOfBirth")}
+
+
+def _box(event_id: str) -> Optional[dict]:
+    """A finished game's box score lines, saved once: {"players": [{team, name, jersey, pts, reb, ast}]}."""
+    with Session(engine) as s:
+        row = s.exec(select(Analysis).where(Analysis.kind == "nba_box", Analysis.key == event_id)).first()
+        if row:
+            return row.payload
+    data = _get("/summary", {"event": event_id}, ttl=86400)
+    players = []
+    for t in (data.get("boxscore") or {}).get("players") or []:
+        team = from_espn((t.get("team") or {}).get("abbreviation") or "")
+        for st in t.get("statistics") or []:
+            names = st.get("names") or st.get("keys") or []
+            idx = {n.upper(): i for i, n in enumerate(names)}
+            for a in st.get("athletes") or []:
+                vals = a.get("stats") or []
+                if not vals or "PTS" not in idx:
+                    continue  # did not play
+                def num(key: str) -> float:
+                    try:
+                        return float(vals[idx[key]])
+                    except (KeyError, IndexError, ValueError):
+                        return 0.0
+                ath = a.get("athlete") or {}
+                players.append({"team": team, "name": ath.get("displayName", ""), "jersey": _int(ath.get("jersey")),
+                                "pts": num("PTS"), "reb": num("REB"), "ast": num("AST")})
+    payload = {"players": players}
+    with Session(engine) as s:
+        if not s.exec(select(Analysis).where(Analysis.kind == "nba_box", Analysis.key == event_id)).first():
+            s.add(Analysis(kind="nba_box", key=event_id, payload_json=json.dumps(payload)))
+            s.commit()
+    return payload
+
+
+def box_leaders(team: str, season: int, before: datetime) -> list[dict]:
+    """Per-game points, rebounds and assists leaders from the team's box scores before `before`."""
+    totals: dict[str, dict] = {}
+    for ev in team_schedule(team, season):
+        comp = ev["competitions"][0]
+        if _when(ev["date"]) >= before or not comp.get("status", {}).get("type", {}).get("completed"):
+            continue
+        box = _box(ev["id"]) or {}
+        for p in box.get("players", []):
+            if p["team"] != team:
+                continue
+            t = totals.setdefault(p["name"], {"name": p["name"], "jersey": p["jersey"], "g": 0, "pts": 0.0, "reb": 0.0, "ast": 0.0})
+            t["g"] += 1
+            t["jersey"] = p["jersey"] if p["jersey"] is not None else t["jersey"]
+            for k in ("pts", "reb", "ast"):
+                t[k] += p[k]
+    if not totals:
+        return []
+    most = max(t["g"] for t in totals.values())
+    regulars = [t for t in totals.values() if t["g"] >= max(1, most // 2)]  # skip players with few games
+    out = []
+    for key, label in (("pts", "PPG"), ("reb", "RPG"), ("ast", "APG")):
+        top = max(regulars, key=lambda t: t[key] / t["g"])
+        out.append({"name": top["name"], "jersey": top["jersey"], "position": "", "stat": label, "value": f"{top[key] / top['g']:.1f}"})
+    return out
 
 
 def injury_load(ctx: TeamContext) -> float:

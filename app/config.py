@@ -46,6 +46,9 @@ class Settings:
     analysis_ttl_hours: float = 12.0
     # Picks lock this many minutes before kickoff.
     lock_minutes_before: int = 15
+    # When the markets give the favorite at least this win chance, the pick follows the favorite;
+    # below it (near coin flips), the Pick Score decides. 0 turns the rule off.
+    follow_favorite_at: float = 0.55
 
     @property
     def has_claude(self) -> bool:
@@ -64,8 +67,9 @@ HELPLINE_TEXT = "Gambling problem? Call 1-800-GAMBLER"
 HELPLINE_URL = "https://www.ncpgambling.org/help-treatment/"
 
 # Default Pick Score weights (editable in Settings, stored in the database).
-# Team strength counts least by default: upsets happen (the 7-23 Jazz beat the 22-6 Lakers on Dec 10, 2026).
-DEFAULT_WEIGHTS = {"numerology": 45, "money": 35, "strength": 20}
+# Equal by default: in a replay of every November 2026 NFL and NBA game, equal weights did best
+# of the settings tried (67.8%, against 64.7% for 45/35/20).
+DEFAULT_WEIGHTS = {"numerology": 34, "money": 33, "strength": 33}
 
 # Bet-size thresholds for reported single wagers.
 WHALE_BET_USD = 5_000_000

@@ -30,6 +30,16 @@
       {% endfor %}
     </ul>
   {% endfor %}
+  {% if detail.numerology_next %}
+  <h3>Deeper numbers{% if detail.zodiac %} · {{ detail.zodiac }} year{% endif %}</h3>
+  <p class="small muted">Team name numbers, players' life path numbers and the Chinese zodiac. Shown for fun, not counted in the pick:
+    in a replay of October and November they called the winner about half the time.</p>
+  <ul class="numbers">
+    {% for team in [game.away, game.home] %}{% set n = detail.numerology_next[team] %}
+      {% for line in n.lines %}{% if 'No numbers line up' not in line %}<li><strong>{{ team }}</strong> {{ line }}</li>{% endif %}{% endfor %}
+    {% endfor %}
+  </ul>
+  {% endif %}
   {% if game.sport == 'nfl' %}
   <p class="small muted">Data: <a href="{{ detail.sources.schedule }}" target="_blank" rel="noopener">nflverse schedules</a>,
     <a href="{{ detail.sources.roster }}" target="_blank" rel="noopener">rosters</a>,

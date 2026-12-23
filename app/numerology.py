@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 RULES_VERSION = "1.0"
+RULES_VERSIONS = ("1.0", "1.1")  # 1.1 adds team name numbers, life path numbers and the Chinese zodiac
 
 MASTER_NUMBERS = (11, 22, 33)
 
@@ -99,10 +100,55 @@ POINTS_LOSS_STREAK_MATCH = 1 # losing streak length reduces to the date number
 POINTS_TEAM_NUMBER_MATCH = 2 # sum of all the team's numbers reduces to the date number
 
 
+# ---------------------------------------------------------------------------
+# Rules 1.1 additions: name numbers, life path numbers, Chinese zodiac
+# ---------------------------------------------------------------------------
+
+POINTS_NAME_MATCH = 2        # the team's full name reduces to the date number
+POINTS_LIFE_PATH_MATCH = 3   # a key player's life path number equals the date number
+POINTS_MASTER_LIFE_PATH = 1  # a key player's life path is 11, 22 or 33
+POINTS_ZODIAC_HARMONY = 1    # a key player's birth animal is the year's animal or in its trine
+
+LETTER_VALUES = {c: (i % 9) + 1 for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ")}  # Pythagorean: A=1 ... I=9, J=1 ...
+ANIMALS = ("Rat", "Ox", "Tiger", "Rabbit", "Dragon", "Snake", "Horse", "Goat", "Monkey", "Rooster", "Dog", "Pig")
+ELEMENTS = ("Wood", "Fire", "Earth", "Metal", "Water")
+TRINES = ({"Rat", "Dragon", "Monkey"}, {"Ox", "Snake", "Rooster"}, {"Tiger", "Horse", "Dog"}, {"Rabbit", "Goat", "Pig"})
+
+
+def name_number(name: str) -> Reduction:
+    """Pythagorean name number: each letter's value (A=1 ... I=9, J=1 ...) added and reduced."""
+    total = sum(LETTER_VALUES.get(c, 0) for c in name.upper())
+    return reduce_number(total)
+
+
+def life_path(birth: date) -> Reduction:
+    """Life path number: every digit of the birth date (YYYY-MM-DD) added and reduced."""
+    return reduce_digits(birth.isoformat())
+
+
+def lunar_year(d: date) -> int:
+    """The Chinese (lunar) year a date falls in; the new year starts in late January or February."""
+    from lunardate import LunarDate
+
+    return LunarDate.from_solar_date(d.year, d.month, d.day).year
+
+
+def zodiac(d: date) -> tuple[str, str]:
+    """(element, animal) of the Chinese year a date falls in, e.g. 2026-12-22 -> ("Fire", "Horse")."""
+    y = lunar_year(d)
+    return ELEMENTS[((y - 4) % 10) // 2], ANIMALS[(y - 4) % 12]
+
+
+def zodiac_harmony(a: str, b: str) -> bool:
+    return a == b or any(a in t and b in t for t in TRINES)
+
+
 @dataclass
 class TeamNumbers:
     team: str
     jerseys: list[tuple[str, int]] = field(default_factory=list)  # (player name, jersey number)
+    name: str = ""  # full team name, for the name number (rules 1.1)
+    births: list[tuple[str, date]] = field(default_factory=list)  # (key player, birth date), rules 1.1
     wins: int = 0
     losses: int = 0
     ties: int = 0
@@ -116,7 +162,7 @@ class NumerologyResult:
     lines: list[str]
 
 
-def score_team(numbers: TeamNumbers, game_date: date) -> NumerologyResult:
+def score_team(numbers: TeamNumbers, game_date: date, rules: str = RULES_VERSION) -> NumerologyResult:
     """Score one team's resonance with the game's date number. Fixed point table."""
     dn = date_number(game_date)
     raw = 0
@@ -147,9 +193,35 @@ def score_team(numbers: TeamNumbers, game_date: date) -> NumerologyResult:
         if tn.value == dn.value:
             raw += POINTS_TEAM_NUMBER_MATCH
             lines.append(f"Team number {total} ({tn.explain()}) matches the date number (+{POINTS_TEAM_NUMBER_MATCH})")
+    if rules >= "1.1":
+        raw += _score_v11(numbers, game_date, dn, lines)
     if not lines:
         lines.append(f"No numbers line up with the date number {dn.value}")
     return NumerologyResult(team=numbers.team, raw=raw, lines=lines)
+
+
+def _score_v11(numbers: TeamNumbers, game_date: date, dn: Reduction, lines: list[str]) -> int:
+    raw = 0
+    if numbers.name:
+        nn = name_number(numbers.name)
+        if nn.value == dn.value:
+            raw += POINTS_NAME_MATCH
+            lines.append(f"The name {numbers.name} adds up to {nn.original} ({nn.explain()}), matching the date number (+{POINTS_NAME_MATCH})")
+    element, animal = zodiac(game_date)
+    for player, born in numbers.births:
+        lp = life_path(born)
+        if lp.value == dn.value:
+            raw += POINTS_LIFE_PATH_MATCH
+            lines.append(f"{player}'s life path is {lp.value} (born {born:%b %-d, %Y}), matching the date number (+{POINTS_LIFE_PATH_MATCH})")
+        elif lp.is_master:
+            raw += POINTS_MASTER_LIFE_PATH
+            lines.append(f"{player}'s life path is master number {lp.value} (born {born:%b %-d, %Y}) (+{POINTS_MASTER_LIFE_PATH})")
+        _, theirs = zodiac(born)
+        if zodiac_harmony(theirs, animal):
+            raw += POINTS_ZODIAC_HARMONY
+            why = "the same animal as" if theirs == animal else "in harmony with"
+            lines.append(f"{player} was born in a {theirs} year, {why} this {element} {animal} year (+{POINTS_ZODIAC_HARMONY})")
+    return raw
 
 
 def fmt_record(n: TeamNumbers) -> str:

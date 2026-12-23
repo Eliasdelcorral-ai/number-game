@@ -40,6 +40,7 @@ class PickResult:
     tiebreak: bool
     reasons: list[str]
     part_notes: dict[str, dict[str, list[str]]]
+    followed_favorite: bool = False
 
     @property
     def gap(self) -> float:
@@ -72,6 +73,7 @@ def score_game(
     home: TeamInputs,
     weights: dict[str, int],
     favorite: Optional[str],
+    follow_favorite_at: float = 0.0,
 ) -> PickResult:
     notes: dict[str, dict[str, list[str]]] = {t.team: {"numerology": [], "money": [], "strength": []} for t in (away, home)}
 
@@ -141,16 +143,24 @@ def score_game(
         winner = favorite if favorite in (away.team, home.team) else home.team
     else:
         winner = away.team if a_total > h_total else home.team
-    loser = home.team if winner == away.team else away.team
     gap = abs(a_total - h_total)
     low = gap < LOW_CONFIDENCE_GAP
+    fav_prob = {away.team: away.win_prob, home.team: home.win_prob}.get(favorite) if favorite else None
+    followed = False
+    if follow_favorite_at and fav_prob is not None and fav_prob >= follow_favorite_at and winner != favorite:
+        # The market is fairly sure: the pick follows it, and says the score disagreed.
+        winner, followed, low = favorite, True, True
+    loser = home.team if winner == away.team else away.team
 
     reasons = []
     for part in ("numerology", "money", "strength"):
         diff = scores[winner][part] - scores[loser][part]
         if abs(diff) >= 0.05:
             reasons.append(f"{part.capitalize()} {'favours' if diff > 0 else 'goes against'} {winner} by {abs(diff):.1f}")
-    if tiebreak:
+    if followed:
+        reasons.insert(0, f"The markets give {winner} a {fav_prob:.0%} win chance, so the pick follows the favorite. "
+                          f"The Pick Score leaned {loser}, so this is low confidence")
+    elif tiebreak:
         why = "betting favourite" if favorite == winner else "home team (no betting favourite)"
         reasons.insert(0, f"Scores tied, so the pick goes to the {why}")
     elif low:
@@ -162,6 +172,7 @@ def score_game(
         scores=scores,
         low_confidence=low,
         tiebreak=tiebreak,
+        followed_favorite=followed,
         reasons=reasons,
         part_notes=notes,
     )

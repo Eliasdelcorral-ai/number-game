@@ -32,27 +32,38 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--pages", type=int, default=8, help="max pages of 1,000 trades per market (newest before the lock)")
     ap.add_argument("--resume", action="store_true", help="keep the replay database and skip games already picked")
+    ap.add_argument("--weights", default="", help="numerology,money,strength, e.g. 34,33,33 (default: the app's defaults)")
+    ap.add_argument("--rescore", action="store_true",
+                    help="keep the replay database and its downloaded market trades; pick every game again with the current rules")
     args = ap.parse_args()
 
     label = f"{args.start}_to_{args.end}"
     db = ROOT / "data" / f"backtest_{label}.db"
     src = ROOT / "data" / "number_game.db"
-    if not args.resume or not db.exists():
+    keep = args.resume or args.rescore
+    if not keep or not db.exists():
         shutil.copy(src, db)
+        keep = False
     os.environ["NG_DATABASE_URL"] = f"sqlite:///{db}"
     os.environ["NG_SCHEDULER"] = "0"
 
     from sqlmodel import Session, delete, select
 
     from app import jobs, picks
-    from app.db import Analysis, Game, Pick, engine, get_weights, init_db
+    from app.config import DEFAULT_WEIGHTS
+    from app.db import Analysis, Game, Pick, engine, get_weights, init_db, set_weights
 
     init_db()
     with Session(engine) as s:
-        if not args.resume:
+        if not keep:
             # Forget everything the app learned: picks and every saved market, leader and injury copy.
             s.exec(delete(Pick))
             s.exec(delete(Analysis))
+            s.commit()
+        w = dict(zip(("numerology", "money", "strength"), map(int, args.weights.split(",")))) if args.weights else DEFAULT_WEIGHTS
+        set_weights(s, dict(w))  # the replay uses these, not whatever the app's Settings page last saved
+        if keep and args.rescore:
+            s.exec(delete(Pick))  # market trades saved by the replay (all from before each lock) stay
             s.commit()
         sports = args.sports.split(",")
         games = s.exec(
@@ -67,7 +78,8 @@ def main() -> None:
         with Session(engine) as s:
             g = s.get(Game, gid)
             cutoff = g.kickoff - picks.timedelta(minutes=picks.settings.lock_minutes_before)
-            jobs.refresh_markets(s, g, cutoff=picks._aware(cutoff), max_pages=args.pages)
+            if not args.rescore:
+                jobs.refresh_markets(s, g, cutoff=picks._aware(cutoff), max_pages=args.pages)
             p = picks.lock_pick(s, g, backtest=True)
             return f"{gid}: {p.winner}{' (low)' if p.low_confidence else ''}"
 
@@ -98,6 +110,9 @@ def main() -> None:
                 a, h = sc[g.away][part], sc[g.home][part]
                 parts[part] = "" if a == h else (g.away if a > h else g.home)
             mk = d.get("markets") or {}
+            nxt = d.get("numerology_next") or {}
+            na, nh = (nxt.get(g.away) or {}).get("raw", 0), (nxt.get(g.home) or {}).get("raw", 0)
+            prob = (mk.get("prob") or {}) if mk.get("found") else {}
             rows.append({
                 "sport": g.sport, "date": g.local_date, "game": f"{g.away} @ {g.home}",
                 "score": f"{g.away_score}-{g.home_score}", "winner": actual, "pick": p.winner,
@@ -105,11 +120,15 @@ def main() -> None:
                 "result": p.result, "favorite": p.favorite or "", "favorite_result": p.favorite_result or "",
                 "numerology_lead": parts["numerology"], "money_lead": parts["money"], "strength_lead": parts["strength"],
                 "markets": "+".join(mk.get("sources") or []), "market_usd": round(mk.get("cash_total") or 0),
+                "followed_favorite": d["result"].get("followed_favorite", False),
+                "numerology_v11_lead": "" if na == nh else (g.away if na > nh else g.home),
+                "away_prob": round(prob.get(g.away, 0), 3) if prob else "",
+                "numerology_v11_away": na, "numerology_v11_home": nh,
             })
-    write_report(rows, label, args, weights)
+    write_report(rows, label, args, weights, picks.settings.follow_favorite_at)
 
 
-def write_report(rows: list[dict], label: str, args, weights: dict) -> None:
+def write_report(rows: list[dict], label: str, args, weights: dict, follow_at: float) -> None:
     out = ROOT / "reports"
     out.mkdir(exist_ok=True)
     with open(out / f"backtest_{label}.csv", "w", newline="") as f:
@@ -141,17 +160,22 @@ def write_report(rows: list[dict], label: str, args, weights: dict) -> None:
         lines.append(f"| {name} | {rec([r for r in rs if not r['low_confidence']])} | {rec([r for r in rs if r['low_confidence']])} |")
     lines += ["", "## Which part of the score called winners", "",
               "When one team led a part of the score, how often did that team win? (Games where the part was even are left out.)", "",
-              "| | Numerology | Money | Team strength |", "|---|---|---|---|"]
+              "| | Numerology | Numerology 1.1 (not counted yet) | Money | Team strength |", "|---|---|---|---|---|"]
     for name, rs in groups:
-        lines.append(f"| {name} | {lead(rs, 'numerology')} | {lead(rs, 'money')} | {lead(rs, 'strength')} |")
+        lines.append(f"| {name} | {lead(rs, 'numerology')} | {lead(rs, 'numerology_v11')} | {lead(rs, 'money')} | {lead(rs, 'strength')} |")
+    followed = [r for r in rows if r["followed_favorite"]]
+    if followed:
+        lines += ["", f"The follow-the-favorite rule changed {len(followed)} picks; those went {rec(followed)}."]
     against = [r for r in rows if r["favorite"] and r["pick"] != r["favorite"]]
     lines += ["", "## Picks against the favorite", "", f"{len(against)} picks went against the market favorite: {rec(against)}.", ""]
     no_mk = sum(not r["markets"] for r in rows)
     lines += ["## Notes", "",
-              f"- Weights: numerology {weights['numerology']}, money {weights['money']}, team strength {weights['strength']}.",
+              f"- Weights: numerology {weights['numerology']}, money {weights['money']}, team strength {weights['strength']}."
+              + (f" The pick follows the favorite when the markets give it {follow_at:.0%} or more." if follow_at else ""),
+              "- Numerology 1.1 adds team name numbers, key players' life path numbers and the Chinese zodiac. It is shown here but not counted in the picks.",
               f"- {no_mk} games had no Polymarket or Kalshi market; those used the line only (NFL) or no market data (NBA).",
               f"- Money flow used up to {args.pages:,}k of the newest trades per market before the lock.",
-              "- NBA: team leaders and injury reports weren't saved before these games, so NBA numerology here uses records and streaks only, and no injuries.",
+              "- NBA: team leaders are rebuilt from box scores of earlier games. Injury reports weren't saved before these games, so NBA picks here have none.",
               "- For entertainment. Numerology does not predict outcomes.", ""]
     (out / f"backtest_{label}.md").write_text("\n".join(lines))
     print("\n".join(lines))
